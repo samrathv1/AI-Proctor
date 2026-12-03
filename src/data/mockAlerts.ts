@@ -46,7 +46,7 @@ const createEvidenceSvg = (label: string, confidence: number, student: string, c
 export const mockAlerts: Alert[] = [
   {
     id: 'alt-01',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-15',
     studentName: 'Student 15',
@@ -66,7 +66,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-02',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-12',
     studentName: 'Student 12',
@@ -86,7 +86,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-03',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-08',
     studentName: 'Student 08',
@@ -106,7 +106,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-04',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-12',
     studentName: 'Student 12',
@@ -126,7 +126,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-05',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-34',
     studentName: 'Student 34',
@@ -146,7 +146,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-06',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-22',
     studentName: 'Student 22',
@@ -166,7 +166,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-07',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-41',
     studentName: 'Student 41',
@@ -186,7 +186,7 @@ export const mockAlerts: Alert[] = [
   },
   {
     id: 'alt-08',
-    examId: 'exam-01',
+    examId: '00000000-0000-0000-0000-000000000001',
     examName: 'DSGT Internal Examination',
     studentId: 'std-05',
     studentName: 'Student 05',

@@ -2,10 +2,55 @@ import { IoTDevice } from '@/types';
 import { mockIotDevice, mockTelemetryHistory } from '@/data/mockIot';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client';
 
+export interface ESP32RoundtripTelemetry {
+  device_id: string;
+  command_id?: string;
+  alert_id?: string;
+  alert_type?: string;
+  severity?: string;
+  status: string;
+  has_data: boolean;
+  alert_created_at?: string | null;
+  queued_at?: string | null;
+  fetched_at?: string | null;
+  acknowledged_at?: string | null;
+  ai_decision_to_queue_ms?: number | null;
+  esp32_polling_latency_ms?: number | null;
+  physical_ack_latency_ms?: number | null;
+  total_roundtrip_ms?: number | null;
+}
+
+const FASTAPI_URL = (process.env.NEXT_PUBLIC_FASTAPI_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const API_KEY = process.env.NEXT_PUBLIC_FASTAPI_KEY || 'dev-proctor-secret-key';
+
 let currentDevice: IoTDevice = { ...mockIotDevice };
 
 export const iotService = {
   async getIoTDeviceStatus(): Promise<IoTDevice> {
+    // 1. Query live status from FastAPI backend
+    try {
+      const res = await fetch(`${FASTAPI_URL}/api/v1/iot/devices/ESP32-HALL304-01`, {
+        headers: { 'X-API-Key': API_KEY },
+      });
+      if (res.ok) {
+        const liveDev = await res.json();
+        currentDevice = {
+          ...currentDevice,
+          id: liveDev.id || currentDevice.id,
+          name: liveDev.device_name || currentDevice.name,
+          status: liveDev.status as 'ONLINE' | 'OFFLINE',
+          ip: liveDev.ip_address || currentDevice.ip,
+          mac: liveDev.device_uid || currentDevice.mac,
+          buzzerStatus: (liveDev.buzzer_status === 'READY' ? 'READY' : liveDev.buzzer_status === 'TRIGGERED' ? 'TRIGGERED' : 'DISABLED') as any,
+          ledStatus: (liveDev.led_status === 'NORMAL' ? 'READY' : liveDev.led_status === 'ALERT' ? 'ALERT' : 'WARNING') as any,
+          firmwareVersion: liveDev.firmware_version || currentDevice.firmwareVersion,
+        };
+        return { ...currentDevice };
+      }
+    } catch (apiErr) {
+      console.debug('FastAPI getIoTDeviceStatus fallback:', apiErr);
+    }
+
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase
@@ -48,6 +93,20 @@ export const iotService = {
     return [...mockTelemetryHistory];
   },
 
+  async getRoundtripTelemetry(deviceId: string = 'ESP32-HALL304-01'): Promise<ESP32RoundtripTelemetry | null> {
+    try {
+      const res = await fetch(`${FASTAPI_URL}/api/v1/iot/devices/${deviceId}/telemetry/roundtrip`, {
+        headers: { 'X-API-Key': API_KEY },
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.debug('FastAPI getRoundtripTelemetry fallback:', err);
+    }
+    return null;
+  },
+
   async sendIoTAlert(payload: {
     buzzerDurationMs?: number;
     ledColor?: string;
@@ -55,6 +114,23 @@ export const iotService = {
     studentName?: string;
   }): Promise<{ success: boolean; message: string; timestamp: string }> {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    // 1. Dispatch physical hardware actuation directly to FastAPI backend
+    try {
+      await fetch(`${FASTAPI_URL}/api/v1/iot/devices/ESP32-HALL304-01/test`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': API_KEY,
+        },
+        body: JSON.stringify({
+          action: 'BUZZER_TEST',
+          duration_ms: payload.buzzerDurationMs || 1500,
+        }),
+      });
+    } catch (apiErr) {
+      console.warn('FastAPI sendIoTAlert dispatch warning:', apiErr);
+    }
 
     if (isSupabaseConfigured()) {
       try {

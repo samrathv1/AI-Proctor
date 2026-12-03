@@ -203,7 +203,7 @@ export default function DashboardPage() {
                   )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Biometric Engine: SFace 128-D ONNX • Scope: exam-01 Biometric Cache • Zero Client Leakage Protected
+                  Biometric Engine: SFace 128-D ONNX • Scope: CS-402 Biometric Cache (Canonical UUID) • Zero Client Leakage Protected
                 </p>
               </div>
             </div>

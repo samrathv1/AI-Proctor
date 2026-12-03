@@ -1,5 +1,5 @@
 import os
-from typing import Dict, Any
+from typing import Dict, Any, List
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -20,9 +20,13 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = Field(default="", alias="SUPABASE_URL")
     SUPABASE_SERVICE_ROLE_KEY: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
 
-    # API Security
+    # API Security & CORS
     API_SECRET_KEY: str = Field(default="dev-proctor-secret-key", alias="API_SECRET_KEY")
     ESP32_API_KEY: str = Field(default="esp32-beacon-token", alias="ESP32_API_KEY")
+    CORS_ORIGINS: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        alias="CORS_ORIGINS"
+    )
 
     # Institutional Authentication Configuration (SPIT Default & Configurable Domain Support)
     INSTITUTIONAL_EMAIL_DOMAIN: str = Field(default="spit.ac.in", alias="INSTITUTIONAL_EMAIL_DOMAIN")
@@ -65,7 +69,10 @@ class Settings(BaseSettings):
     HEAD_TURN_REPEAT_THRESHOLD: int = Field(default=3, alias="HEAD_TURN_REPEAT_THRESHOLD")
     LOOKING_AWAY_DURATION_THRESHOLD: float = Field(default=3.0, alias="LOOKING_AWAY_DURATION_THRESHOLD")
     FACE_ABSENCE_DURATION_THRESHOLD: float = Field(default=5.0, alias="FACE_ABSENCE_DURATION_THRESHOLD")
-    PHONE_PERSISTENCE_THRESHOLD: float = Field(default=5.0, alias="PHONE_PERSISTENCE_THRESHOLD")
+    PHONE_PERSISTENCE_THRESHOLD: float = Field(default=2.0, alias="PHONE_PERSISTENCE_THRESHOLD")
+    PEER_GAZE_PROXIMITY_THRESHOLD: float = Field(default=0.70, alias="PEER_GAZE_PROXIMITY_THRESHOLD")
+    PEER_GAZE_PROLONGED_THRESHOLD: float = Field(default=3.0, alias="PEER_GAZE_PROLONGED_THRESHOLD")
+    DESK_PEEK_DURATION_THRESHOLD: float = Field(default=2.0, alias="DESK_PEEK_DURATION_THRESHOLD")
     ALERT_COOLDOWN_SECONDS: int = Field(default=30, alias="ALERT_COOLDOWN_SECONDS")
 
     # Storage buckets
@@ -77,6 +84,15 @@ class Settings(BaseSettings):
         "env_file": ("backend/.env", ".env"),
         "extra": "allow"
     }
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        origins = [
+            origin.strip().rstrip("/")
+            for origin in self.CORS_ORIGINS.split(",")
+            if origin.strip() and origin.strip() != "*"
+        ]
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @property
     def is_supabase_configured(self) -> bool:

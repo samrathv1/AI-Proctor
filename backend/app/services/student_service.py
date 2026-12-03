@@ -43,7 +43,19 @@ class StudentService:
                 detail=f"Student with email '{request.email}' is already registered."
             )
 
-        data = await supabase_db.create_student(request.model_dump())
+        try:
+            data = await supabase_db.create_student(request.model_dump())
+        except Exception as e:
+            err_msg = str(e)
+            if "duplicate key" in err_msg.lower() or "unique" in err_msg.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A student with this roll number, email, or institutional code is already registered."
+                )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error during candidate registration: {err_msg}"
+            )
         logger.info(f"Registered new student {data['name']} ({data['roll_number']}, ID={data['id']})")
         return StudentResponse(
             id=data["id"],

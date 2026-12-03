@@ -17,12 +17,26 @@ class ExamService:
 
     # In-memory fallback exams when database is disconnected or during offline testing
     _in_memory_exams: Dict[str, Dict[str, Any]] = {
+        "00000000-0000-0000-0000-000000000001": {
+            "id": "00000000-0000-0000-0000-000000000001",
+            "exam_code": "CS-402",
+            "name": "DSGT Internal Examination",
+            "subject": "Discrete Structures & Graph Theory",
+            "exam_date": "2026-09-30",
+            "start_time": "10:00 AM",
+            "end_time": "12:00 PM",
+            "duration_minutes": 120,
+            "room": "Hall 304 - Engineering Wing B",
+            "invigilator_name": "Dr. Robert Vance, Ph.D.",
+            "status": "LIVE",
+            "description": "Mid-term examination with real-time biometric and behavioural surveillance."
+        },
         "exam-01": {
-            "id": "exam-01",
-            "exam_code": "CS-402-DSGT",
-            "name": "Discrete Structures & Graph Theory (CS-402)",
-            "subject": "Discrete Mathematics & CS",
-            "exam_date": "2026-10-03",
+            "id": "00000000-0000-0000-0000-000000000001",
+            "exam_code": "CS-402",
+            "name": "DSGT Internal Examination",
+            "subject": "Discrete Structures & Graph Theory",
+            "exam_date": "2026-09-30",
             "start_time": "10:00 AM",
             "end_time": "12:00 PM",
             "duration_minutes": 120,
@@ -249,11 +263,15 @@ class ExamService:
         """
         roster_list: List[Dict[str, Any]] = []
 
+        exam_query_ids = [exam_id]
+        if exam_id in ("exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"):
+            exam_query_ids = ["exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"]
+
         if supabase_db._client:
             try:
                 res = supabase_db._client.table("exam_students").select(
                     "id, exam_id, student_id, seat_number, camera_id, attendance_status, face_verified, risk_score, students(id, name, roll_number, email)"
-                ).eq("exam_id", exam_id).execute()
+                ).in_("exam_id", exam_query_ids).execute()
 
                 if res.data:
                     for row in res.data:

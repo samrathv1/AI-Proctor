@@ -9,12 +9,15 @@ EVENT_WEIGHTS = {
     "UNKNOWN_PERSON": 50,
     "MULTIPLE_PERSONS": 40,
     "UNAUTHORIZED_MATERIAL": 35,
+    "PROLONGED_PEER_GAZE": 25,
+    "POSSIBLE_DESK_PEEK": 25,
     "DESK_PEEKING": 25,
     "PERSON_INTERACTION": 25,
     "PROLONGED_SIDEWAYS_GAZE": 20,
     "SUSPICIOUS_MOVEMENT_PATTERN": 20,
     "REPEATED_HEAD_TURNS": 15,
     "REPEATED_HEAD_TURN": 15,
+    "PEER_GAZE": 15,
     "HEAD_TURN": 15,
     "LOOKING_AWAY": 10,
     "POSSIBLE_TALKING": 10,
@@ -87,6 +90,10 @@ class SuspicionEngineService:
                 duration_bonus = 10
             elif ev.behaviour_type == "DESK_PEEKING" and dur_sec >= 5.0:
                 duration_bonus = 10
+            elif ev.behaviour_type == "PROLONGED_PEER_GAZE" and dur_sec >= 5.0:
+                duration_bonus = min(20, int((dur_sec - 3.0) * 3))
+            elif ev.behaviour_type == "POSSIBLE_DESK_PEEK" and dur_sec >= 4.0:
+                duration_bonus = min(15, int((dur_sec - 2.0) * 3))
 
             total_weight = base_weight + duration_bonus
             contribution = int(total_weight * ev.confidence)
@@ -102,6 +109,9 @@ class SuspicionEngineService:
                 "duration_seconds": round(dur_sec, 2) if dur_sec else None,
                 "contribution": contribution
             })
+
+        # Order contributing factors by contribution descending so the most significant factor is first
+        contributing_factors.sort(key=lambda x: x["contribution"], reverse=True)
 
         capped_score = min(raw_score, 100)
 

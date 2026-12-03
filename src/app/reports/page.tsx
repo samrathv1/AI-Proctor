@@ -37,9 +37,9 @@ import {
 } from 'lucide-react';
 
 export default function ReportsModulePage() {
-  const [selectedExamId, setSelectedExamId] = useState<string>('exam-01');
+  const [selectedExamId, setSelectedExamId] = useState<string>('00000000-0000-0000-0000-000000000001');
   const [availableExams, setAvailableExams] = useState<Array<{ id: string; title: string; code: string }>>([
-    { id: 'exam-01', title: 'Discrete Structures & Graph Theory', code: 'CS-402-DSGT' },
+    { id: '00000000-0000-0000-0000-000000000001', title: 'Discrete Structures & Graph Theory', code: 'CS-402' },
   ]);
 
   const [examReport, setExamReport] = useState<ExamIntegrityReport | null>(null);

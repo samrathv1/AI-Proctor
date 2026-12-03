@@ -2,7 +2,7 @@ import { Exam } from '@/types';
 
 export const mockExams: Exam[] = [
   {
-    id: 'exam-01',
+    id: '00000000-0000-0000-0000-000000000001',
     title: 'DSGT Internal Examination',
     subject: 'Discrete Structures & Graph Theory',
     code: 'CS-402',

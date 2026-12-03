@@ -113,6 +113,9 @@ def setup_enrolled_exam_cache():
 
     # Clear old cache to force reload
     biometric_cache_manager.clear_cache("exam-01")
+    yield
+    supabase_db._in_memory_face_profiles.clear()
+    biometric_cache_manager.clear_cache("exam-01")
 
 
 @pytest.mark.asyncio
@@ -387,3 +390,114 @@ def test_performance_benchmarks_and_scalability():
 
     assert total_single_frame < 100.0  # Under 100ms per frame on CPU (> 10 FPS)
     assert benchmarks_match[60] < 1.0  # Vectorized dot product for 60 students must be < 1ms
+
+
+def test_monitoring_frame_bounding_box_and_bbox_contract(client, auth_headers):
+    """
+    REGRESSION TEST:
+    Ensures every visual face detection and object detection returned by
+    POST /api/v1/monitoring/frame provides BOTH 'bounding_box' and 'bbox'
+    with normalized numeric coordinates (x, y, width, height) between 0 and 1.
+    Prevents runtime TypeError 'Cannot read properties of undefined (reading y)'.
+    """
+    img_a = generate_candidate_face()
+    b64 = encode_image_base64(img_a)
+
+    payload = {
+        "camera_id": "cam-01",
+        "exam_id": "exam-01",
+        "exam_session_id": "ses-exam-01",
+        "frame_base64": b64
+    }
+    response = client.post("/api/v1/monitoring/frame", json=payload, headers=auth_headers)
+    assert response.status_code == 200
+    data = response.json()
+
+    faces = data.get("recognized_faces", [])
+    assert len(faces) >= 1
+
+    for face in faces:
+        # Must have both bounding_box and bbox keys
+        assert "bounding_box" in face, "Missing bounding_box key in recognized_faces"
+        assert "bbox" in face, "Missing bbox alias in recognized_faces"
+
+        for box_key in ["bounding_box", "bbox"]:
+            box = face[box_key]
+            assert isinstance(box, dict), f"{box_key} must be a dict"
+            for coord in ["x", "y", "width", "height"]:
+                assert coord in box, f"{coord} missing from {box_key}"
+                val = box[coord]
+                assert isinstance(val, (int, float)), f"{coord} must be numeric"
+                assert 0.0 <= val <= 1.0, f"{coord} must be normalized between 0 and 1"
+
+
+def test_head_pose_serialization_in_monitoring_frame(client, auth_headers):
+    """
+    REGRESSION TEST: Verify head_pose survives serialization in POST /api/v1/monitoring/frame.
+    Ensures yaw, pitch, roll, posture, and looking_away are populated with real numeric values
+    rather than returning null or defaulting to zero.
+    """
+    img = generate_candidate_face()
+    b64 = encode_image_base64(img)
+
+    payload = {
+        "camera_id": "cam-01",
+        "exam_id": "00000000-0000-0000-0000-000000000001",
+        "exam_session_id": "ses-00000000-0000-0000-0000-000000000001",
+        "frame_base64": b64
+    }
+    response = client.post("/api/v1/monitoring/frame", json=payload, headers=auth_headers)
+    assert response.status_code == 200
+    data = response.json()
+
+    faces = data.get("recognized_faces", [])
+    assert len(faces) >= 1
+
+    primary_face = faces[0]
+    head_pose = primary_face.get("head_pose")
+    assert head_pose is not None, "head_pose must not be None in recognized_faces"
+    assert isinstance(head_pose, dict), "head_pose must be a dictionary"
+
+    for field in ["yaw", "pitch", "roll", "posture", "is_looking_away", "confidence"]:
+        assert field in head_pose, f"{field} missing from head_pose dictionary"
+
+    assert isinstance(head_pose["yaw"], (int, float))
+    assert isinstance(head_pose["pitch"], (int, float))
+    assert isinstance(head_pose["roll"], (int, float))
+    assert isinstance(head_pose["posture"], str)
+    assert head_pose["posture"] in [
+        "FRONTAL", "HEAD_TURN_LEFT", "HEAD_TURN_RIGHT", "LOOKING_DOWN", "LOOKING_UP", "LOOKING_AWAY"
+    ]
+    assert isinstance(head_pose["is_looking_away"], bool)
+
+
+def test_head_pose_service_supports_flat_yunet_landmarks():
+    """
+    REGRESSION TEST: Verify head_pose_service handles flat 1D numpy array of 10 floats
+    directly returned by YuNet without scalar indexing crashes.
+    """
+    import numpy as np
+    from backend.app.services.head_pose_service import head_pose_service
+
+    # Simulated YuNet 10-float flat array: [re_x, re_y, le_x, le_y, nose_x, nose_y, rm_x, rm_y, lm_x, lm_y]
+    # Frontal face
+    flat_frontal = np.array([280.0, 200.0, 360.0, 200.0, 320.0, 250.0, 290.0, 310.0, 350.0, 310.0], dtype=np.float32)
+    res_frontal = head_pose_service.estimate_pose_from_landmarks(flat_frontal, 640, 480)
+    assert res_frontal.posture == "FRONTAL"
+    assert abs(res_frontal.yaw) < 15.0
+
+    # Turn left (nose shifted towards viewer left)
+    flat_left = np.array([260.0, 200.0, 330.0, 200.0, 265.0, 250.0, 265.0, 310.0, 315.0, 310.0], dtype=np.float32)
+    res_left = head_pose_service.estimate_pose_from_landmarks(flat_left, 640, 480)
+    assert res_left.yaw < -settings.HEAD_POSE_YAW_THRESHOLD
+    assert res_left.posture == "HEAD_TURN_LEFT"
+    assert res_left.is_looking_away is True
+
+    # Turn right (nose shifted towards viewer right)
+    flat_right = np.array([310.0, 200.0, 380.0, 200.0, 375.0, 250.0, 325.0, 310.0, 375.0, 310.0], dtype=np.float32)
+    res_right = head_pose_service.estimate_pose_from_landmarks(flat_right, 640, 480)
+    assert res_right.yaw > settings.HEAD_POSE_YAW_THRESHOLD
+    assert res_right.posture == "HEAD_TURN_RIGHT"
+    assert res_right.is_looking_away is True
+
+

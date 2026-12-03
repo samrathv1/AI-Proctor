@@ -51,8 +51,8 @@ backend/.venv/
 .pytest_cache/
 
 # AI models & biometric weights (NEVER commit model binaries)
-models/
-backend/models/
+/models/
+/backend/models/
 *.onnx
 *.pt
 *.pth

@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
 import uuid
@@ -19,6 +20,9 @@ class SupabaseIntegration:
     """
     def __init__(self):
         self._client: Optional[Any] = None
+        self._audit_queue: Optional[asyncio.Queue] = None
+        self._worker_task: Optional[asyncio.Task] = None
+        self._queue_maxsize: int = 2000
         self._in_memory_alerts: List[Dict[str, Any]] = []
         self._in_memory_audit_logs: List[Dict[str, Any]] = []
         self._in_memory_behaviour_events: List[Dict[str, Any]] = []
@@ -119,13 +123,13 @@ class SupabaseIntegration:
     async def create_student(self, student_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Creates and registers a new student record in Supabase or fallback in-memory registry.
-        Assigns candidate to the active exam session roster.
+        Ensures a collision-free authoritative ID and student_code.
         """
-        sid = student_data.get("id") or f"s-{len(self._in_memory_students) + 1:02d}"
+        sid = student_data.get("id") or f"s-{uuid.uuid4().hex[:8]}"
         roll = student_data["roll_number"].strip().upper()
         email = student_data["email"].strip().lower()
         name = student_data["name"].strip()
-        code = student_data.get("student_code") or f"STU-2026-{len(self._in_memory_students) + 1:03d}"
+        code = student_data.get("student_code") or f"STU-{uuid.uuid4().hex[:6].upper()}"
 
         record = {
             "id": sid,
@@ -146,27 +150,14 @@ class SupabaseIntegration:
                 res = self._client.table("students").insert(record).execute()
                 if res.data and len(res.data) > 0:
                     record = res.data[0]
+                else:
+                    raise RuntimeError("Database insert returned empty result")
             except Exception as e:
                 logger.error(f"Error creating student in Supabase: {str(e)}")
+                raise
 
         # Keep in-memory store synchronized
         self._in_memory_students[record["id"]] = record
-
-        # Automatically assign newly registered student to exam-01 roster
-        roster_item = {
-            "student_id": record["id"],
-            "name": record["name"],
-            "roll_number": record["roll_number"],
-            "seat_number": f"B4-{len(self._in_memory_students) + 10}",
-            "attendance_status": "PRESENT",
-            "face_verified": False,
-            "risk_score": 0
-        }
-        if "exam-01" in self._in_memory_exam_rosters:
-            # Check if already in roster
-            if not any(r["student_id"] == record["id"] for r in self._in_memory_exam_rosters["exam-01"]):
-                self._in_memory_exam_rosters["exam-01"].append(roster_item)
-
         return record
 
     async def get_student(self, student_id: str) -> Optional[Dict[str, Any]]:
@@ -214,11 +205,15 @@ class SupabaseIntegration:
         return None
 
     async def get_exam_roster(self, exam_id: str) -> List[Dict[str, Any]]:
+        exam_query_ids = [exam_id]
+        if exam_id in ("exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"):
+            exam_query_ids = ["exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"]
+
         if self._client:
             try:
                 res = self._client.table("exam_students").select(
                     "student_id, seat_number, attendance_status, face_verified, risk_score, students(name, roll_number)"
-                ).eq("exam_id", exam_id).execute()
+                ).in_("exam_id", exam_query_ids).execute()
                 if res.data:
                     roster = []
                     for row in res.data:
@@ -236,11 +231,10 @@ class SupabaseIntegration:
             except Exception as e:
                 logger.error(f"Error fetching exam roster for {exam_id} from Supabase: {str(e)}")
 
-        # Fallback roster for DSGT exam
-        if exam_id in self._in_memory_exam_rosters:
-            return list(self._in_memory_exam_rosters[exam_id])
-        if exam_id in ["exam-01", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"]:
-            return list(self._in_memory_exam_rosters.get("exam-01", []))
+        # Fallback roster for DSGT exam only if DB has no candidates
+        for eid in exam_query_ids:
+            if eid in self._in_memory_exam_rosters and self._in_memory_exam_rosters[eid]:
+                return list(self._in_memory_exam_rosters[eid])
         return []
 
     async def get_face_profile_status(self, student_id: str) -> Optional[Dict[str, Any]]:
@@ -493,7 +487,8 @@ class SupabaseIntegration:
         command: str,
         status: str = "DELIVERED",
         exam_session_id: Optional[str] = None,
-        alert_id: Optional[str] = None
+        alert_id: Optional[str] = None,
+        blocking: bool = False
     ) -> Dict[str, Any]:
         event_record = {
             "id": str(uuid.uuid4()),
@@ -508,33 +503,52 @@ class SupabaseIntegration:
 
         self._in_memory_iot_events.insert(0, event_record)
 
-        if self._client:
-            try:
-                db_device_uuid = "00000000-0000-0000-0000-000000000302"
-                try:
-                    uuid.UUID(str(device_id))
-                    db_device_uuid = device_id
-                except (ValueError, AttributeError):
-                    pass
+        if not self._client:
+            return event_record
 
-                db_command = {"action": command} if isinstance(command, str) else command
-                db_record = {
-                    "id": event_record["id"],
-                    "device_id": db_device_uuid,
-                    "exam_session_id": exam_session_id,
-                    "alert_id": alert_id,
-                    "event_type": event_type,
-                    "command": db_command,
-                    "status": status,
-                    "created_at": event_record["created_at"]
-                }
-                res = self._client.table("iot_events").insert(db_record).execute()
-                if res.data and len(res.data) > 0:
-                    created = res.data[0]
-                    created["device_id"] = device_id
-                    return created
+        try:
+            db_device_uuid = "00000000-0000-0000-0000-000000000302"
+            try:
+                uuid.UUID(str(device_id))
+                db_device_uuid = device_id
+            except (ValueError, AttributeError):
+                pass
+
+            db_command = {"action": command} if isinstance(command, str) else command
+            db_record = {
+                "id": event_record["id"],
+                "device_id": db_device_uuid,
+                "exam_session_id": exam_session_id,
+                "alert_id": alert_id,
+                "event_type": event_type,
+                "command": db_command,
+                "status": status,
+                "created_at": event_record["created_at"]
+            }
+        except Exception as prep_err:
+            logger.error(f"Error preparing IoT event record: {prep_err}")
+            return event_record
+
+        if blocking:
+            try:
+                await asyncio.to_thread(self._sync_insert_iot_event, db_record)
             except Exception as e:
-                logger.error(f"Error logging IoT event in Supabase: {str(e)}")
+                logger.error(f"Error persisting IoT event to Supabase (blocking): {str(e)}")
+            return event_record
+
+        # Non-blocking asynchronous persistence: dispatch via bounded audit worker
+        q = self._ensure_audit_worker()
+        if q is not None:
+            try:
+                q.put_nowait({"type": "iot_event", "record": db_record})
+            except asyncio.QueueFull:
+                logger.warning("Audit persistence queue full. Dropping iot_event write to preserve pipeline responsiveness.")
+        else:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(asyncio.to_thread(self._sync_insert_iot_event, db_record))
+            except Exception as e:
+                logger.error(f"Error persisting IoT event (fallback): {str(e)}")
 
         return event_record
 
@@ -625,45 +639,67 @@ class SupabaseIntegration:
         """
         Secure backend-only retrieval of enrolled face templates for exam candidates.
         STRICT SECURITY: Kept exclusively in server memory; never returned to browser clients.
+        Strictly returns face profiles belonging ONLY to candidates assigned to this exam.
         Returns: Dict[student_id -> embedding_bytes]
         """
         profiles: Dict[str, bytes] = {}
+        roster_student_ids: set = set()
+
+        exam_query_ids = [exam_id]
+        if exam_id in ("exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"):
+            exam_query_ids = ["exam-01", "00000000-0000-0000-0000-000000000001", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"]
 
         if self._client:
             try:
-                res = self._client.table("exam_students").select("student_id").eq("exam_id", exam_id).execute()
+                res = self._client.table("exam_students").select("student_id").in_("exam_id", exam_query_ids).execute()
                 if res.data:
-                    student_ids = [r["student_id"] for r in res.data if r.get("student_id")]
-                    if student_ids:
-                        fp_res = self._client.table("student_face_profiles").select("student_id, face_embedding").in_("student_id", student_ids).execute()
-                        if fp_res.data:
-                            for row in fp_res.data:
-                                sid = row["student_id"]
-                                raw_hex = row.get("face_embedding")
-                                if raw_hex:
-                                    if isinstance(raw_hex, str) and raw_hex.startswith("\\x"):
-                                        raw_hex = raw_hex[2:]
-                                    unpacked = bytes.fromhex(raw_hex)
-                                    # Handle case where hex was stored as ASCII characters
-                                    if len(unpacked) == 1024:
-                                        try:
-                                            unpacked = bytes.fromhex(unpacked.decode("ascii"))
-                                        except Exception:
-                                            pass
-                                    profiles[sid] = unpacked
+                    for r in res.data:
+                        if r.get("student_id"):
+                            roster_student_ids.add(r["student_id"])
+            except Exception as e:
+                logger.error(f"Error loading exam students for {exam_id} from Supabase: {str(e)}")
+
+        # Only check in-memory roster candidates if no Supabase candidates found
+        if not roster_student_ids:
+            for eid in exam_query_ids:
+                if eid in self._in_memory_exam_rosters:
+                    for r in self._in_memory_exam_rosters[eid]:
+                        if r.get("student_id"):
+                            roster_student_ids.add(r["student_id"])
+
+        if not roster_student_ids:
+            return profiles
+
+        if self._client and roster_student_ids:
+            try:
+                fp_res = self._client.table("student_face_profiles").select("student_id, face_embedding").in_("student_id", list(roster_student_ids)).execute()
+                if fp_res.data:
+                    for row in fp_res.data:
+                        sid = row["student_id"]
+                        raw_hex = row.get("face_embedding")
+                        if raw_hex:
+                            if isinstance(raw_hex, str) and raw_hex.startswith("\\x"):
+                                raw_hex = raw_hex[2:]
+                            unpacked = bytes.fromhex(raw_hex)
+                            # Handle case where hex was stored as ASCII characters
+                            if len(unpacked) == 1024:
+                                try:
+                                    unpacked = bytes.fromhex(unpacked.decode("ascii"))
+                                except Exception:
+                                    pass
+                            profiles[sid] = unpacked
             except Exception as e:
                 logger.error(f"Error loading exam face profiles from Supabase: {str(e)}")
 
-        # For exam-01: if in-memory profiles were explicitly staged (e.g. by test fixture),
-        # use them so test isolation is preserved. Otherwise, return database profiles.
-        if exam_id in ["exam-01", "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d"]:
-            if self._in_memory_face_profiles:
-                return {
-                    sid: p["embedding"]
-                    for sid, p in self._in_memory_face_profiles.items()
-                    if "embedding" in p
-                }
-            return profiles
+        # If in-memory profiles were explicitly staged for exam candidates (e.g. by test fixture),
+        # update profiles with them so test overrides apply, while preserving any database profiles.
+        staged_exam_profiles = {
+            sid: self._in_memory_face_profiles[sid]["embedding"]
+            for sid in roster_student_ids
+            if sid in self._in_memory_face_profiles and "embedding" in self._in_memory_face_profiles[sid]
+        }
+        if staged_exam_profiles:
+            return staged_exam_profiles
 
         return profiles
 
@@ -727,27 +763,197 @@ class SupabaseIntegration:
             filtered = [l for l in filtered if l.get("entity_id") == entity_id]
         return filtered[:limit]
 
-    async def save_behaviour_event(self, event_data: Dict[str, Any]) -> Dict[str, Any]:
-        self._in_memory_behaviour_events.insert(0, event_data)
-        if self._client:
+    def stop_audit_worker(self):
+        """Cancels and stops the background audit persistence worker."""
+        if self._worker_task and not self._worker_task.done():
+            self._worker_task.cancel()
+        self._worker_task = None
+        self._audit_queue = None
+
+    def _ensure_audit_worker(self) -> Optional[asyncio.Queue]:
+        """Ensures the background audit persistence worker is running on the active event loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+        if self._audit_queue is None:
+            self._audit_queue = asyncio.Queue(maxsize=self._queue_maxsize)
+
+        if self._worker_task is None or self._worker_task.done():
+            self._worker_task = loop.create_task(self._audit_worker_loop())
+        return self._audit_queue
+
+    async def _audit_worker_loop(self):
+        """
+        Background worker that drains the bounded audit queue and batches PostgREST
+        database inserts via thread pool, preventing critical frame pipeline stalls.
+        """
+        logger.info("Supabase background audit persistence worker started.")
+        while True:
             try:
-                conf = event_data.get("confidence")
-                conf_val = int(conf * 100) if isinstance(conf, float) and conf <= 1.0 else int(conf or 80)
-                record = {
-                    "id": event_data.get("id") or event_data.get("event_id") or str(uuid.uuid4()),
-                    "exam_session_id": event_data.get("exam_session_id"),
-                    "student_id": event_data.get("student_id"),
-                    "camera_id": event_data.get("camera_id"),
-                    "behaviour_type": event_data.get("behaviour_type"),
-                    "confidence": max(0, min(100, conf_val)),
-                    "duration_ms": event_data.get("duration_ms"),
-                    "metadata": event_data.get("metadata", {}),
-                    "timestamp": event_data.get("timestamp") or datetime.now(timezone.utc).isoformat()
-                }
+                if self._audit_queue is None:
+                    break
+                item = await self._audit_queue.get()
+                items = [item]
+
+                # Drain up to 50 additional items without waiting
+                while len(items) < 50:
+                    try:
+                        extra = self._audit_queue.get_nowait()
+                        items.append(extra)
+                    except (asyncio.QueueEmpty, ValueError):
+                        break
+
+                beh_records = [it["record"] for it in items if it.get("type") == "behaviour_event"]
+                trk_records = [it["record"] for it in items if it.get("type") == "student_tracking"]
+                iot_records = [it["record"] for it in items if it.get("type") == "iot_event"]
+
+                if beh_records and self._client:
+                    await asyncio.to_thread(self._sync_batch_insert_behaviours, beh_records)
+
+                if trk_records and self._client:
+                    for trk in trk_records:
+                        await asyncio.to_thread(self._sync_upsert_student_tracking, trk)
+
+                if iot_records and self._client:
+                    for iot in iot_records:
+                        await asyncio.to_thread(self._sync_insert_iot_event, iot)
+
+                for _ in items:
+                    self._audit_queue.task_done()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.warning(f"Error in Supabase audit persistence worker: {e}")
+
+    def _sync_insert_iot_event(self, record: Dict[str, Any]):
+        """Performs insert of iot_events record in thread pool."""
+        try:
+            self._client.table("iot_events").insert(record).execute()
+        except Exception as e:
+            logger.error(f"Error persisting IoT event to Supabase: {str(e)}")
+
+    def _sync_batch_insert_behaviours(self, records: List[Dict[str, Any]]):
+        """Performs batch insert of behaviour events with per-item fallback on error."""
+        try:
+            self._client.table("behaviour_events").insert(records).execute()
+        except Exception as e:
+            logger.error(f"Error batch persisting behaviour events to Supabase: {str(e)}")
+            if len(records) > 1:
+                for rec in records:
+                    try:
+                        self._client.table("behaviour_events").insert(rec).execute()
+                    except Exception as ind_err:
+                        logger.error(f"Error inserting single behaviour event {rec.get('id')}: {str(ind_err)}")
+
+    def _sync_upsert_student_tracking(self, record: Dict[str, Any]):
+        """Performs upsert of student_tracking record."""
+        try:
+            self._client.table("student_tracking").upsert(
+                record, on_conflict="tracking_reference"
+            ).execute()
+        except Exception as e:
+            logger.error(f"Error persisting student tracking record to Supabase: {str(e)}")
+
+    async def save_behaviour_event(self, event_data: Dict[str, Any], blocking: bool = False) -> Dict[str, Any]:
+        self._in_memory_behaviour_events.insert(0, event_data)
+        if not self._client:
+            return event_data
+
+        try:
+            conf = event_data.get("confidence")
+            conf_val = int(conf * 100) if isinstance(conf, float) and conf <= 1.0 else int(conf or 80)
+
+            # Ensure valid UUID for id
+            raw_id = event_data.get("id") or event_data.get("event_id")
+            try:
+                rec_id = str(uuid.UUID(str(raw_id)))
+            except Exception:
+                rec_id = str(uuid.uuid4())
+
+            # Resolve valid UUID for exam_session_id
+            raw_ses = event_data.get("exam_session_id")
+            if raw_ses in ("ses-exam-01", "exam-01"):
+                ses_id = "00000000-0000-0000-0000-000000000011"
+            elif raw_ses in ("ses-00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000001"):
+                ses_id = "00000000-0000-0000-0000-000000000010"
+            else:
+                try:
+                    ses_id = str(uuid.UUID(str(raw_ses)))
+                except Exception:
+                    ses_id = "00000000-0000-0000-0000-000000000011"
+
+            record = {
+                "id": rec_id,
+                "exam_session_id": ses_id,
+                "student_id": event_data.get("student_id"),
+                "camera_id": event_data.get("camera_id"),
+                "behaviour_type": event_data.get("behaviour_type"),
+                "confidence": max(0, min(100, conf_val)),
+                "duration_ms": event_data.get("duration_ms"),
+                "metadata": event_data.get("metadata", {}),
+                "timestamp": event_data.get("timestamp") or datetime.now(timezone.utc).isoformat()
+            }
+        except Exception as prep_err:
+            logger.error(f"Error preparing behaviour event record: {prep_err}")
+            return event_data
+
+        if blocking:
+            try:
                 self._client.table("behaviour_events").insert(record).execute()
             except Exception as e:
                 logger.error(f"Error persisting behaviour event to Supabase: {str(e)}")
+            return event_data
+
+        q = self._ensure_audit_worker()
+        if q is not None:
+            try:
+                q.put_nowait({"type": "behaviour_event", "record": record})
+            except asyncio.QueueFull:
+                logger.warning("Audit persistence queue full (2000 items). Dropping behaviour event to preserve pipeline responsiveness.")
+        else:
+            try:
+                self._client.table("behaviour_events").insert(record).execute()
+            except Exception as e:
+                logger.error(f"Error persisting behaviour event (fallback): {str(e)}")
+
         return event_data
+
+    async def save_student_tracking(self, tracking_data: Dict[str, Any], blocking: bool = False) -> None:
+        if not self._client:
+            return
+
+        if blocking:
+            try:
+                self._client.table("student_tracking").upsert(
+                    tracking_data, on_conflict="tracking_reference"
+                ).execute()
+            except Exception as e:
+                logger.error(f"Error persisting student tracking record: {str(e)}")
+            return
+
+        q = self._ensure_audit_worker()
+        if q is not None:
+            try:
+                q.put_nowait({"type": "student_tracking", "record": tracking_data})
+            except asyncio.QueueFull:
+                logger.warning("Audit persistence queue full. Dropping student_tracking write.")
+        else:
+            try:
+                self._client.table("student_tracking").upsert(
+                    tracking_data, on_conflict="tracking_reference"
+                ).execute()
+            except Exception as e:
+                logger.error(f"Error persisting student tracking record (fallback): {str(e)}")
+
+    async def flush_audit_queue(self, timeout: float = 5.0) -> None:
+        """Awaits completion of all currently queued audit persistence tasks (useful for tests/shutdown)."""
+        if self._audit_queue is not None:
+            try:
+                await asyncio.wait_for(self._audit_queue.join(), timeout=timeout)
+            except Exception as e:
+                logger.warning(f"Timeout or error flushing audit persistence queue: {e}")
 
     async def list_behaviour_events(
         self,

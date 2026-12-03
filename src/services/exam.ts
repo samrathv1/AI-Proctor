@@ -3,13 +3,47 @@ import { mockExams } from '@/data/mockExams';
 import { mockStudents } from '@/data/mockStudents';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client';
 
-const FASTAPI_URL = process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000';
+const FASTAPI_URL = (process.env.NEXT_PUBLIC_FASTAPI_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 const API_KEY = process.env.NEXT_PUBLIC_FASTAPI_KEY || 'dev-proctor-secret-key';
 
 let localExams: Exam[] = [...mockExams];
 
 export const examService = {
   async getExams(): Promise<Exam[]> {
+    // 1. Primary source: Authoritative FastAPI backend
+    try {
+      const res = await fetch(`${FASTAPI_URL}/api/v1/exams`, {
+        headers: { 'X-API-Key': API_KEY },
+      });
+      if (res.ok) {
+        const rows = await res.json();
+        if (Array.isArray(rows) && rows.length > 0) {
+          return rows.map((r: any) => ({
+            id: r.id,
+            title: r.name || r.title || 'Untitled Exam',
+            subject: r.subject || 'General',
+            code: r.exam_code || r.code || 'EX-101',
+            date: r.exam_date || r.date || '',
+            startTime: r.start_time || r.startTime || '10:00 AM',
+            endTime: r.end_time || r.endTime || '12:00 PM',
+            durationMinutes: r.duration_minutes || r.durationMinutes || 120,
+            totalStudents: r.totalStudents || 0,
+            activeStudents: r.activeStudents || 0,
+            status: (r.status as ExamStatus) || 'SCHEDULED',
+            room: r.room || 'Hall 304',
+            invigilator: r.invigilator_name || r.invigilator || 'Staff Invigilator',
+            activeCameras: r.activeCameras || 3,
+            alertCount: r.alertCount || 0,
+            criticalAlertCount: r.criticalAlertCount || 0,
+            description: r.description || '',
+          }));
+        }
+      }
+    } catch (err) {
+      console.warn('FastAPI getExams query failed, trying secondary fallback:', err);
+    }
+
+    // 2. Secondary source: Supabase client if configured
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase
@@ -70,6 +104,40 @@ export const examService = {
   },
 
   async getExamById(id: string): Promise<Exam | undefined> {
+    // 1. Primary source: Authoritative FastAPI backend
+    try {
+      const res = await fetch(`${FASTAPI_URL}/api/v1/exams/${id}`, {
+        headers: { 'X-API-Key': API_KEY },
+      });
+      if (res.ok) {
+        const r = await res.json();
+        if (r && r.id) {
+          return {
+            id: r.id,
+            title: r.name || r.title || 'Untitled Exam',
+            subject: r.subject || 'General',
+            code: r.exam_code || r.code || 'EX-101',
+            date: r.exam_date || r.date || '',
+            startTime: r.start_time || r.startTime || '10:00 AM',
+            endTime: r.end_time || r.endTime || '12:00 PM',
+            durationMinutes: r.duration_minutes || r.durationMinutes || 120,
+            totalStudents: r.totalStudents || 0,
+            activeStudents: r.activeStudents || 0,
+            status: (r.status as ExamStatus) || 'SCHEDULED',
+            room: r.room || 'Hall 304',
+            invigilator: r.invigilator_name || r.invigilator || 'Staff Invigilator',
+            activeCameras: r.activeCameras || 3,
+            alertCount: r.alertCount || 0,
+            criticalAlertCount: r.criticalAlertCount || 0,
+            description: r.description || '',
+          };
+        }
+      }
+    } catch (err) {
+      console.warn(`FastAPI getExamById(${id}) query failed, trying secondary fallback:`, err);
+    }
+
+    // 2. Secondary source: Supabase client if configured
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase
@@ -126,6 +194,37 @@ export const examService = {
   },
 
   async getStudentsForExam(examId: string): Promise<Student[]> {
+    // 1. Primary source: Authoritative FastAPI backend
+    try {
+      const res = await fetch(`${FASTAPI_URL}/api/v1/exams/${examId}/roster`, {
+        headers: { 'X-API-Key': API_KEY },
+      });
+      if (res.ok) {
+        const rosterItems: StudentRosterItem[] = await res.json();
+        if (Array.isArray(rosterItems)) {
+          return rosterItems.map((r) => {
+            const initials = r.name?.split(' ').map((n: string) => n[0]).slice(0, 2).join('').toUpperCase() || 'ST';
+            const risk = r.risk_score ?? 0;
+            return {
+              id: r.student_id,
+              name: r.name,
+              rollNumber: r.roll_number,
+              seatNumber: r.seat_number || 'Unassigned',
+              email: r.email || '',
+              examId,
+              status: (r.attendance_status as 'PRESENT' | 'ABSENT' | 'FLAGGED') || 'PRESENT',
+              riskScore: risk,
+              alertsCount: risk > 70 ? 2 : risk > 30 ? 1 : 0,
+              avatar: initials,
+            };
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('FastAPI getStudentsForExam failed, trying secondary fallback:', err);
+    }
+
+    // 2. Secondary source: Supabase client if configured
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase
@@ -168,7 +267,7 @@ export const examService = {
     }
 
     await new Promise((r) => setTimeout(r, 100));
-    return mockStudents.filter((s) => s.examId === examId || examId === 'exam-01' || examId.startsWith('exam-'));
+    return mockStudents.filter((s) => s.examId === examId);
   },
 
   async createExam(data: Omit<Exam, 'id' | 'alertCount' | 'criticalAlertCount' | 'activeStudents'>): Promise<Exam> {

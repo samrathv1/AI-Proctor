@@ -76,7 +76,10 @@ export type AlertType =
   | 'PERSON_INTERACTION'
   | 'POSSIBLE_TALKING'
   | 'SUSPICIOUS_MOVEMENT_PATTERN'
-  | 'LOOKING_AWAY';
+  | 'LOOKING_AWAY'
+  | 'PEER_GAZE'
+  | 'PROLONGED_PEER_GAZE'
+  | 'POSSIBLE_DESK_PEEK';
 
 export type AlertReviewStatus = 'PENDING' | 'VERIFIED' | 'DISMISSED';
 

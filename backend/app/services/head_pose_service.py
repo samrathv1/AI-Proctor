@@ -3,6 +3,7 @@ from typing import List, Dict, Any, Tuple, Optional
 import cv2
 import numpy as np
 
+from backend.app.core.config import settings
 from backend.app.core.logging import logger
 
 
@@ -53,13 +54,13 @@ class HeadPoseService:
 
     def __init__(
         self,
-        yaw_threshold: float = 20.0,
-        pitch_down_threshold: float = 20.0,
-        pitch_up_threshold: float = 20.0
+        yaw_threshold: Optional[float] = None,
+        pitch_down_threshold: Optional[float] = None,
+        pitch_up_threshold: Optional[float] = None
     ):
-        self.yaw_threshold = yaw_threshold
-        self.pitch_down_threshold = pitch_down_threshold
-        self.pitch_up_threshold = pitch_up_threshold
+        self.yaw_threshold = yaw_threshold if yaw_threshold is not None else settings.HEAD_POSE_YAW_THRESHOLD
+        self.pitch_down_threshold = pitch_down_threshold if pitch_down_threshold is not None else settings.HEAD_POSE_PITCH_THRESHOLD
+        self.pitch_up_threshold = pitch_up_threshold if pitch_up_threshold is not None else settings.HEAD_POSE_PITCH_THRESHOLD
 
         # Canonical 3D anthropometric face model coordinates (in millimeters)
         self.model_points = np.array([
@@ -73,52 +74,71 @@ class HeadPoseService:
 
     def estimate_pose_from_landmarks(
         self,
-        landmarks: List[Tuple[float, float]],
+        landmarks: Any,
         frame_width: int = 640,
         frame_height: int = 480
     ) -> HeadPoseResult:
         """
-        Estimates Yaw, Pitch, Roll angles from 5 YuNet facial landmarks:
+        Estimates Yaw, Pitch, Roll angles from 5 facial landmarks:
         [right_eye, left_eye, nose_tip, right_mouth, left_mouth].
+        Supports 1D flat numpy arrays (YuNet: [x0, y0, ..., x4, y4]),
+        (5, 2) numpy arrays, and lists of tuples/lists.
         """
-        if len(landmarks) < 5:
-            return HeadPoseResult(0.0, 0.0, 0.0, "FRONTAL", False, confidence=0.0)
-
-        # Landmarks format: [re, le, nose, rm, lm]
-        re = landmarks[0]
-        le = landmarks[1]
-        nose = landmarks[2]
-        rm = landmarks[3]
-        lm = landmarks[4]
-
-        # Interpolate chin point from mouth corners and nose
-        chin_x = float((rm[0] + lm[0]) / 2.0)
-        mouth_y_avg = (rm[1] + lm[1]) / 2.0
-        chin_y = float(nose[1] + 1.8 * (mouth_y_avg - nose[1]))
-        chin = (chin_x, chin_y)
-
-        # 2D Image correspondence points: Nose, Left Eye, Right Eye, Left Mouth, Right Mouth, Chin
-        img_points = np.array([
-            nose,
-            le,
-            re,
-            lm,
-            rm,
-            chin
-        ], dtype=np.float64)
-
-        focal_length = float(frame_width)
-        center_x = frame_width / 2.0
-        center_y = frame_height / 2.0
-        cam_matrix = np.array([
-            [focal_length, 0, center_x],
-            [0, focal_length, center_y],
-            [0, 0, 1.0]
-        ], dtype=np.float64)
-
-        dist_coeffs = np.zeros((4, 1))
-
         try:
+            parsed_landmarks: List[Tuple[float, float]] = []
+            if isinstance(landmarks, np.ndarray):
+                flat = landmarks.flatten()
+                if len(flat) >= 10:
+                    parsed_landmarks = [
+                        (float(flat[i * 2]), float(flat[i * 2 + 1])) for i in range(5)
+                    ]
+            elif isinstance(landmarks, (list, tuple)):
+                if len(landmarks) == 10 and not isinstance(landmarks[0], (list, tuple, np.ndarray)):
+                    parsed_landmarks = [
+                        (float(landmarks[i * 2]), float(landmarks[i * 2 + 1])) for i in range(5)
+                    ]
+                elif len(landmarks) >= 5 and isinstance(landmarks[0], (list, tuple, np.ndarray)):
+                    parsed_landmarks = [
+                        (float(landmarks[i][0]), float(landmarks[i][1])) for i in range(5)
+                    ]
+
+            if len(parsed_landmarks) < 5:
+                return HeadPoseResult(0.0, 0.0, 0.0, "FRONTAL", False, confidence=0.0)
+
+            # Landmarks format: [re, le, nose, rm, lm]
+            re = parsed_landmarks[0]
+            le = parsed_landmarks[1]
+            nose = parsed_landmarks[2]
+            rm = parsed_landmarks[3]
+            lm = parsed_landmarks[4]
+
+            # Interpolate chin point from mouth corners and nose
+            chin_x = float((rm[0] + lm[0]) / 2.0)
+            mouth_y_avg = (rm[1] + lm[1]) / 2.0
+            chin_y = float(nose[1] + 1.8 * (mouth_y_avg - nose[1]))
+            chin = (chin_x, chin_y)
+
+            # 2D Image correspondence points: Nose, Left Eye, Right Eye, Left Mouth, Right Mouth, Chin
+            img_points = np.array([
+                nose,
+                le,
+                re,
+                lm,
+                rm,
+                chin
+            ], dtype=np.float64)
+
+            focal_length = float(frame_width)
+            center_x = frame_width / 2.0
+            center_y = frame_height / 2.0
+            cam_matrix = np.array([
+                [focal_length, 0, center_x],
+                [0, focal_length, center_y],
+                [0, 0, 1.0]
+            ], dtype=np.float64)
+
+            dist_coeffs = np.zeros((4, 1))
+
             success, rvec, tvec = cv2.solvePnP(
                 self.model_points,
                 img_points,
@@ -187,7 +207,7 @@ class HeadPoseService:
             )
 
         except Exception as e:
-            logger.debug(f"solvePnP head pose error: {str(e)}")
+            logger.error(f"[HEAD_POSE_REAL_FRAME] solvePnP head pose error: {str(e)}", exc_info=True)
             return HeadPoseResult(0.0, 0.0, 0.0, "FRONTAL", False, confidence=0.0)
 
 

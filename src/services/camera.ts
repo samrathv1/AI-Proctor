@@ -39,7 +39,7 @@ export const cameraService = {
               bitrate: '4.8 Mbps',
               url: src?.source_reference,
               lastPing: 'Just now',
-              assignedExamId: 'exam-01',
+              assignedExamId: '00000000-0000-0000-0000-000000000001',
             };
           });
         }
@@ -95,7 +95,7 @@ export const cameraService = {
             bitrate: '4.5 Mbps',
             url: payload.url,
             lastPing: 'Just now',
-            assignedExamId: 'exam-01',
+            assignedExamId: '00000000-0000-0000-0000-000000000001',
           };
         }
       } catch (err) {
@@ -115,7 +115,7 @@ export const cameraService = {
       bitrate: '4.5 Mbps',
       url: payload.url || (payload.type === 'WEBCAM' ? 'webcam://active' : undefined),
       lastPing: 'Just now',
-      assignedExamId: 'exam-01',
+      assignedExamId: '00000000-0000-0000-0000-000000000001',
     };
     localCameras = [...localCameras, newCamera];
     return newCamera;
@@ -151,7 +151,7 @@ export const cameraService = {
       bitrate: '6.0 Mbps',
       url: `blob://local/${file.name}`,
       lastPing: 'Just now',
-      assignedExamId: 'exam-01',
+      assignedExamId: '00000000-0000-0000-0000-000000000001',
     };
 
     if (isSupabaseConfigured()) {

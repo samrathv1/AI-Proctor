@@ -55,7 +55,7 @@ export default function LoginPage() {
       if (res.faceEnrolled) {
         router.push('/dashboard');
       } else {
-        router.push('/enrollment');
+        router.push('/exams?select=true');
       }
     } else {
       setLoginError(res.error || 'Student candidate not found. Please verify your roll number.');
@@ -83,8 +83,13 @@ export default function LoginPage() {
     setRegLoading(false);
 
     if (res.success) {
-      // Newly registered candidates proceed straight to face enrollment
-      router.push('/enrollment');
+      // Newly registered candidates proceed to real exam selection
+      const sid = res.student?.id;
+      if (sid) {
+        router.push(`/exams?select=true&student_id=${encodeURIComponent(sid)}`);
+      } else {
+        router.push('/exams?select=true');
+      }
     } else {
       setRegError(res.error || 'Registration failed. Roll number or email may already exist.');
     }

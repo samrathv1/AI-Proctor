@@ -124,7 +124,32 @@ class EnrollmentService:
         # 8b. Invalidate exam biometric cache so live surveillance immediately mounts the new candidate template
         try:
             from backend.app.services.biometric_cache import biometric_cache_manager
-            biometric_cache_manager.clear_cache("exam-01")
+            if request.exam_id:
+                # Ensure exam roster assignment exists for requested exam
+                try:
+                    from backend.app.services.exam_service import exam_service
+                    await exam_service.add_student_to_roster(
+                        exam_id=request.exam_id,
+                        student_id=request.student_id,
+                        seat_number="Assigned",
+                        camera_id="cam-01"
+                    )
+                except Exception as ex:
+                    logger.debug(f"Advisory: exam roster sync on face enrollment: {ex}")
+                biometric_cache_manager.clear_cache(request.exam_id)
+            else:
+                # Fallback: bind to exam-01 for backwards-compatible test flows
+                try:
+                    from backend.app.services.exam_service import exam_service
+                    await exam_service.add_student_to_roster(
+                        exam_id="exam-01",
+                        student_id=request.student_id,
+                        seat_number="Assigned",
+                        camera_id="cam-01"
+                    )
+                except Exception as ex:
+                    logger.debug(f"Advisory: fallback roster sync on face enrollment: {ex}")
+                biometric_cache_manager.clear_cache("exam-01")
         except Exception as e:
             logger.debug(f"Biometric cache refresh advisory: {e}")
 

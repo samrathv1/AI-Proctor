@@ -19,6 +19,7 @@ interface FaceEnrollmentModalProps {
   isOpen: boolean;
   onClose: () => void;
   student: Student | null;
+  examId?: string;
   onSuccess?: (studentId: string, qualityScore: number) => void;
 }
 
@@ -29,6 +30,7 @@ export function FaceEnrollmentModal({
   isOpen,
   onClose,
   student,
+  examId,
   onSuccess
 }: FaceEnrollmentModalProps) {
   const [mode, setMode] = useState<Mode>('WEBCAM');
@@ -126,6 +128,11 @@ export function FaceEnrollmentModal({
       const backendUrl = process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000';
       const apiKey = process.env.NEXT_PUBLIC_FASTAPI_KEY || 'dev-proctor-secret-key';
 
+      let resolvedExamId = examId || (typeof window !== 'undefined' ? sessionStorage.getItem('ai_proctor_selected_exam_id') : null) || '00000000-0000-0000-0000-000000000001';
+      if (resolvedExamId === 'exam-01') {
+        resolvedExamId = '00000000-0000-0000-0000-000000000001';
+      }
+
       const response = await fetch(`${backendUrl}/api/v1/enrollment/face`, {
         method: 'POST',
         headers: {
@@ -134,6 +141,7 @@ export function FaceEnrollmentModal({
         },
         body: JSON.stringify({
           student_id: student.id,
+          exam_id: resolvedExamId,
           image_base64: imagePreview,
           notes: 'Enrolled via Examination Hall Terminal'
         })

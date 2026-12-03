@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { useStudentAuth } from '@/context/StudentContext';
 import { studentApiService } from '@/services/student';
-import { StudentProfile, FaceEnrollmentResult } from '@/types';
+import { examService } from '@/services/exam';
+import { StudentProfile, FaceEnrollmentResult, Exam } from '@/types';
 import { 
   Camera, 
   Upload, 
@@ -23,16 +24,21 @@ import {
   Lock,
   Eye,
   Sliders,
-  AlertCircle
+  AlertCircle,
+  GraduationCap
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 type EnrollmentMode = 'WEBCAM' | 'UPLOAD';
 type ProcessingState = 'IDLE' | 'PROCESSING' | 'SUCCESS' | 'ERROR';
 
-export default function EnrollmentPage() {
+function EnrollmentPageContent() {
   const router = useRouter();
-  const { student, faceStatus, isFaceEnrolled, refreshFaceStatus, setStudentDirectly } = useStudentAuth();
+  const searchParams = useSearchParams();
+  const paramStudentId = searchParams.get('student_id');
+  const paramExamId = searchParams.get('exam_id');
+
+  const { student, faceStatus, isFaceEnrolled, refreshFaceStatus, setStudentDirectly, selectedExamId, setSelectedExamId } = useStudentAuth();
 
   const [mode, setMode] = useState<EnrollmentMode>('WEBCAM');
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -44,32 +50,51 @@ export default function EnrollmentPage() {
   const [isWebcamActive, setIsWebcamActive] = useState<boolean>(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
 
-  // Quick candidate switcher for demo / testing
-  const [availableCandidates, setAvailableCandidates] = useState<StudentProfile[]>([]);
+  // Authoritative candidate & exam identities
+  const [targetStudent, setTargetStudent] = useState<StudentProfile | null>(student);
+  const [targetExam, setTargetExam] = useState<Exam | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Sync candidate identity from URL search params or active context
   useEffect(() => {
-    // Load exam candidates for switcher
-    async function loadCandidates() {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000'}/api/v1/students/exam/exam-01`, {
-          headers: { 'X-API-Key': process.env.NEXT_PUBLIC_FASTAPI_KEY || 'dev-proctor-secret-key' }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            setAvailableCandidates(data);
+    async function resolveStudent() {
+      const activeId = paramStudentId || student?.id || (typeof window !== 'undefined' ? sessionStorage.getItem('ai_proctor_student_id') : null);
+      if (activeId) {
+        if (!student || student.id !== activeId) {
+          const loaded = await studentApiService.getStudent(activeId);
+          if (loaded) {
+            setTargetStudent(loaded);
+            setStudentDirectly(loaded);
           }
+        } else {
+          setTargetStudent(student);
         }
-      } catch (err) {
-        console.warn('Could not fetch exam candidate list:', err);
       }
     }
-    loadCandidates();
-  }, []);
+    resolveStudent();
+  }, [paramStudentId, student, setStudentDirectly]);
+
+  // Sync exam identity from URL search params or active session
+  useEffect(() => {
+    async function resolveExam() {
+      const activeExamId = paramExamId || selectedExamId || (typeof window !== 'undefined' ? sessionStorage.getItem('ai_proctor_selected_exam_id') : null);
+      if (activeExamId) {
+        setSelectedExamId(activeExamId);
+        try {
+          const ex = await examService.getExamById(activeExamId);
+          if (ex) {
+            setTargetExam(ex);
+          }
+        } catch (e) {
+          console.warn('Could not load exam details:', e);
+        }
+      }
+    }
+    resolveExam();
+  }, [paramExamId, selectedExamId, setSelectedExamId]);
 
   // Manage webcam stream lifecycle
   useEffect(() => {
@@ -151,7 +176,10 @@ export default function EnrollmentPage() {
   };
 
   const handleEnroll = async () => {
-    if (!student || !imagePreview) return;
+    const activeCandidate = targetStudent || student;
+    if (!activeCandidate || !imagePreview) return;
+
+    const activeExamId = targetExam?.id || paramExamId || selectedExamId || undefined;
 
     setProcessingState('PROCESSING');
     setStatusMessage('Analyzing facial landmarks with YuNet and extracting SFace 128-D biometric embedding...');
@@ -161,17 +189,19 @@ export default function EnrollmentPage() {
       let result: FaceEnrollmentResult;
 
       if (uploadedFile && mode === 'UPLOAD') {
-        // Option A: Multipart photo upload
+        // Option A: Multipart photo upload with exact student and exam scope
         result = await studentApiService.enrollFaceUpload(
-          student.id,
+          activeCandidate.id,
           uploadedFile,
-          'Enrolled via AI-Proctor Photo Upload Portal'
+          'Enrolled via AI-Proctor Photo Upload Portal',
+          activeExamId
         );
       } else {
-        // Option B: Webcam Base64 snapshot
+        // Option B: Webcam Base64 snapshot with exact student and exam scope
         result = await studentApiService.enrollFaceBase64(
-          student.id,
-          imagePreview
+          activeCandidate.id,
+          imagePreview,
+          activeExamId
         );
       }
 
@@ -184,6 +214,17 @@ export default function EnrollmentPage() {
       setErrorMessage(err.message || 'Face biometric enrollment failed validation.');
     }
   };
+
+  // Format quality score correctly (0-100 scale, not multiplied by 100)
+  const formatQualityScore = (score?: number | null) => {
+    if (score == null) return '95.0';
+    if (score <= 1.0) {
+      return (score * 100).toFixed(1);
+    }
+    return score.toFixed(1);
+  };
+
+  const activeCandidate = targetStudent || student;
 
   return (
     <AppLayout breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Face Enrollment' }]}>
@@ -214,17 +255,17 @@ export default function EnrollmentPage() {
           </Link>
         </div>
 
-        {/* Candidate Identity Card */}
-        {student ? (
+        {/* Authoritative Candidate Identity Card */}
+        {activeCandidate ? (
           <div className="rounded-2xl border border-white/10 bg-gradient-to-r from-slate-900/90 via-slate-900/60 to-slate-950/90 p-5 backdrop-blur-xl shadow-xl">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex items-center gap-4">
                 <div className="h-14 w-14 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center font-extrabold text-xl text-cyan-400 shadow-inner shadow-cyan-500/20">
-                  {student.name.charAt(0)}
+                  {activeCandidate.name.charAt(0)}
                 </div>
                 <div>
                   <div className="flex items-center gap-2.5">
-                    <h2 className="text-lg font-bold text-white tracking-tight">{student.name}</h2>
+                    <h2 className="text-lg font-bold text-white tracking-tight">{activeCandidate.name}</h2>
                     {isFaceEnrolled ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-mono font-bold text-emerald-400">
                         <CheckCircle2 className="h-3 w-3" />
@@ -238,38 +279,37 @@ export default function EnrollmentPage() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-400 font-mono">
-                    <span>Roll: <strong className="text-cyan-300">{student.roll_number}</strong></span>
+                    <span>Roll: <strong className="text-cyan-300">{activeCandidate.roll_number}</strong></span>
                     <span>•</span>
-                    <span>Email: <strong className="text-slate-300">{student.email}</strong></span>
+                    <span>Email: <strong className="text-slate-300">{activeCandidate.email}</strong></span>
                     <span>•</span>
-                    <span>Dept: <strong className="text-slate-300">{student.department || 'Computer Science'}</strong></span>
+                    <span>Dept: <strong className="text-slate-300">{activeCandidate.department || 'Computer Science'}</strong></span>
                   </div>
                 </div>
               </div>
 
-              {/* Quick Candidate Switcher dropdown if available */}
-              {availableCandidates.length > 1 && (
-                <div className="flex items-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-white/5">
-                  <span className="text-xs text-slate-400">Candidate:</span>
-                  <select
-                    value={student.id}
-                    onChange={(e) => {
-                      const found = availableCandidates.find(c => c.id === e.target.value);
-                      if (found) {
-                        setStudentDirectly(found);
-                        handleRetake();
-                      }
-                    }}
-                    className="rounded-xl border border-white/10 bg-slate-950/80 px-3 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none"
+              {/* Bound Exam Scope Badge */}
+              <div className="flex items-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-white/5">
+                {targetExam ? (
+                  <div className="text-right">
+                    <span className="text-[10px] uppercase font-mono text-slate-400 block">Assigned Examination</span>
+                    <span className="text-xs font-bold text-cyan-400 flex items-center gap-1 justify-end">
+                      <GraduationCap className="h-3.5 w-3.5" />
+                      {targetExam.title} ({targetExam.code})
+                    </span>
+                    <span className="text-[11px] text-slate-400 font-mono block">{targetExam.room}</span>
+                  </div>
+                ) : (
+                  <Link
+                    href={`/exams?select=true&student_id=${activeCandidate.id}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold hover:bg-amber-500/20 transition-colors"
                   >
-                    {availableCandidates.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.roll_number})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Select Exam First</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -323,78 +363,76 @@ export default function EnrollmentPage() {
                 )}
               >
                 <Upload className="h-4 w-4" />
-                <span>Option A: Upload Photo (ID/Passport)</span>
+                <span>Option A: Photo Upload</span>
               </button>
             </div>
 
-            {/* Viewport Area */}
-            <div className="relative aspect-video w-full rounded-2xl overflow-hidden border border-white/10 bg-black flex items-center justify-center shadow-2xl">
-              {/* State 1: Image Captured/Uploaded Preview */}
-              {imagePreview ? (
-                <div className="relative h-full w-full">
-                  <img
-                    src={imagePreview}
-                    alt="Candidate Face Snapshot"
-                    className="h-full w-full object-cover"
-                  />
-                  <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-slate-950/80 border border-white/10 px-3 py-1 text-[11px] font-mono text-cyan-300">
-                    <FileCheck className="h-3.5 w-3.5" />
-                    <span>Captured Frame Ready</span>
-                  </div>
-
-                  {processingState === 'IDLE' && (
-                    <button
-                      onClick={handleRetake}
-                      className="absolute top-3 right-3 rounded-xl bg-slate-950/80 border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      <span>Retake</span>
-                    </button>
+            {/* Video Viewport / File Drop Area */}
+            <div className="relative aspect-[4/3] w-full rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center shadow-inner">
+              {mode === 'WEBCAM' ? (
+                <>
+                  {!imagePreview && (
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={cn(
+                        'w-full h-full object-cover mirror',
+                        isWebcamActive ? 'opacity-100' : 'opacity-0'
+                      )}
+                    />
                   )}
-                </div>
-              ) : mode === 'WEBCAM' ? (
-                /* State 2: Live Webcam with Face Target Overlay */
-                <div className="relative h-full w-full flex items-center justify-center bg-slate-950">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-full w-full object-cover scale-x-[-1]"
-                  />
 
-                  {/* Face Target Oval Overlay */}
-                  <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                    <div className="w-52 h-64 border-2 border-dashed border-cyan-400/80 rounded-[50%] shadow-[0_0_20px_rgba(6,182,212,0.3)] animate-pulse flex items-center justify-center">
-                      <div className="w-48 h-60 border border-cyan-300/40 rounded-[50%]" />
+                  {/* Biometric Target Guide Overlay */}
+                  {!imagePreview && isWebcamActive && (
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                      <div className="w-56 h-72 border-2 border-dashed border-cyan-400/60 rounded-[48px] relative animate-pulse flex items-center justify-center">
+                        <div className="absolute top-2 left-2 w-4 h-4 border-t-2 border-l-2 border-cyan-400" />
+                        <div className="absolute top-2 right-2 w-4 h-4 border-t-2 border-r-2 border-cyan-400" />
+                        <div className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-cyan-400" />
+                        <div className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-cyan-400" />
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-cyan-400 bg-slate-950/80 px-2 py-0.5 rounded border border-cyan-500/20">
+                          Align Face Here
+                        </span>
+                      </div>
                     </div>
-                    <span className="mt-3 text-xs font-mono font-medium text-cyan-300 bg-slate-950/80 px-3 py-1 rounded-full border border-cyan-500/30">
-                      Center face within oval
-                    </span>
-                  </div>
+                  )}
 
-                  {webcamError && (
-                    <div className="absolute inset-0 bg-slate-950/90 p-6 flex flex-col items-center justify-center text-center">
-                      <AlertTriangle className="h-10 w-10 text-amber-400 mb-2" />
-                      <p className="text-sm text-slate-300 max-w-sm mb-4">{webcamError}</p>
+                  {imagePreview && (
+                    <img
+                      src={imagePreview}
+                      alt="Captured Snapshot"
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+
+                  {/* Fallback / Error view for camera */}
+                  {webcamError && !imagePreview && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/90 z-10">
+                      <AlertTriangle className="h-10 w-10 text-amber-400 mb-3" />
+                      <p className="text-xs text-amber-300 max-w-sm mb-4">{webcamError}</p>
                       <button
-                        onClick={() => setMode('UPLOAD')}
-                        className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+                        type="button"
+                        onClick={startWebcam}
+                        className="py-2 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center gap-1.5"
                       >
-                        Switch to Photo Upload
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Retry Camera Access</span>
                       </button>
                     </div>
                   )}
-
-                  <div className="absolute bottom-3 left-3 text-[10px] font-mono text-slate-400 bg-black/60 px-2.5 py-1 rounded-md">
-                    Webcam Feed: 640x480 • 30FPS
-                  </div>
-                </div>
+                </>
+              ) : imagePreview ? (
+                <img
+                  src={imagePreview}
+                  alt="Uploaded Portrait"
+                  className="w-full h-full object-contain bg-slate-950"
+                />
               ) : (
-                /* State 3: Drag & Drop File Upload Area */
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="h-full w-full p-8 flex flex-col items-center justify-center text-center cursor-pointer border-2 border-dashed border-white/10 hover:border-cyan-500/50 hover:bg-cyan-500/[0.02] transition-all group"
+                  className="w-full h-full flex flex-col items-center justify-center p-6 text-center cursor-pointer border-2 border-dashed border-white/10 hover:border-cyan-500/40 rounded-2xl transition-all group"
                 >
                   <input
                     ref={fileInputRef}
@@ -487,7 +525,7 @@ export default function EnrollmentPage() {
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/80 border border-white/5">
                     <span className="text-slate-400">Quality Score</span>
                     <span className="text-emerald-400 font-bold">
-                      {Math.round((enrollmentResult.quality_score || 0.95) * 100)}% Verified
+                      {formatQualityScore(enrollmentResult.quality_score)}% Verified
                     </span>
                   </div>
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/80 border border-white/5">
@@ -502,24 +540,34 @@ export default function EnrollmentPage() {
                   </div>
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/80 border border-white/5">
                     <span className="text-slate-400">Exam Scope</span>
-                    <span className="text-indigo-400 font-bold">exam-01 Biometric Cache</span>
+                    <span className="text-indigo-400 font-bold">
+                      {targetExam ? `${targetExam.title} (${targetExam.code})` : 'Active Exam Roster Cache'}
+                    </span>
                   </div>
                 </div>
 
                 <div className="pt-2 flex flex-col gap-2">
+                  {targetExam && (
+                    <Link
+                      href={`/exams/${targetExam.id}`}
+                      className="w-full py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md shadow-cyan-500/20"
+                    >
+                      <GraduationCap className="h-3.5 w-3.5" />
+                      <span>View Exam Hall & Roster</span>
+                    </Link>
+                  )}
                   <Link
                     href="/monitoring"
-                    className="w-full py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md shadow-cyan-500/20"
+                    className="w-full py-2.5 px-4 rounded-xl border border-white/10 bg-slate-800/80 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <Video className="h-3.5 w-3.5" />
                     <span>Test in Live Camera Surveillance</span>
                   </Link>
                   <Link
                     href="/dashboard"
-                    className="w-full py-2.5 px-4 rounded-xl border border-white/10 bg-slate-800/80 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                    className="w-full py-2 px-4 text-center text-xs text-slate-400 hover:text-white transition-colors"
                   >
                     <span>Return to Dashboard</span>
-                    <ArrowRight className="h-3 w-3" />
                   </Link>
                 </div>
               </div>
@@ -617,5 +665,13 @@ export default function EnrollmentPage() {
         </div>
       </div>
     </AppLayout>
+  );
+}
+
+export default function EnrollmentPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#080c14] p-8 text-white">Loading face enrollment portal...</div>}>
+      <EnrollmentPageContent />
+    </Suspense>
   );
 }

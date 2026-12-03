@@ -75,6 +75,18 @@ async def get_iot_device(
     return await iot_service.get_device_status(device_id)
 
 
+@router.get("/devices/{device_id}/telemetry/roundtrip")
+async def get_device_roundtrip_telemetry(
+    device_id: str,
+    _: str = Depends(verify_api_key)
+) -> Dict[str, Any]:
+    """
+    Retrieve real measured latency telemetry for the ESP32 alert-to-actuation lifecycle:
+    Alert Creation -> Command Queue -> ESP32 Polling -> Hardware Acknowledgment.
+    """
+    return await iot_service.get_roundtrip_telemetry(device_id)
+
+
 # ==============================================================================
 # 3. COMMAND POLLING & EXECUTION ACKNOWLEDGEMENT
 # ==============================================================================

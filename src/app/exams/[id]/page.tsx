@@ -36,7 +36,8 @@ import {
 export default function ExamDetailsPage() {
   const params = useParams();
   const router = useRouter();
-  const examId = (params?.id as string) || 'exam-01';
+  const rawId = (params?.id as string) || '00000000-0000-0000-0000-000000000001';
+  const examId = rawId === 'exam-01' ? '00000000-0000-0000-0000-000000000001' : rawId;
 
   const [exam, setExam] = useState<Exam | null>(null);
   const [roster, setRoster] = useState<StudentRosterItem[]>([]);

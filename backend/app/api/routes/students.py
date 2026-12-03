@@ -129,6 +129,7 @@ async def enroll_student_face_base64(
 async def enroll_student_face_upload(
     student_id: str,
     file: UploadFile = File(..., description="Uploaded student passport / portrait photograph"),
+    exam_id: Optional[str] = Form(None),
     notes: Optional[str] = Form(None),
     _: str = Depends(verify_api_key)
 ):
@@ -162,6 +163,7 @@ async def enroll_student_face_upload(
     b64_img = base64.b64encode(contents).decode("utf-8")
     req = FaceEnrollmentRequest(
         student_id=student_id,
+        exam_id=exam_id,
         image_base64=b64_img,
         notes=notes or f"Uploaded photo: {file.filename}"
     )

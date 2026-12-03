@@ -1,5 +1,6 @@
 import uuid
 import time
+import asyncio
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 
@@ -323,26 +324,46 @@ class IoTService:
         device_state = self._evaluate_device_status(target_device)
         cmd_status = "QUEUED" if device_state == "ONLINE" else "FAILED_DEVICE_OFFLINE"
 
-        if device_state != "ONLINE":
-            logger.warning(
-                f"AI Alert {alert_id} generated HIGH/CRITICAL event, but ESP32 '{target_device}' is {device_state}. "
-                f"Hardware actuation unavailable; AI surveillance continues uninterrupted."
-            )
-        else:
-            if target_device not in self._pending_commands:
-                self._pending_commands[target_device] = []
-            self._pending_commands[target_device].append(payload)
-            logger.info(f"Dispatched physical {severity} alert command {command_id} to ESP32 '{target_device}'.")
+        logger.info(
+            f"[ESP32_TRIGGER] attempted=true target={target_device} "
+            f"severity={severity} alert_type={alert_type} "
+            f"device_state={device_state} method=HTTP_POLL "
+            f"payload={payload.model_dump_json()}"
+        )
 
-        # Track command status
+        if target_device not in self._pending_commands:
+            self._pending_commands[target_device] = []
+        # Keep maximum of 5 recent commands to avoid stale accumulation
+        if len(self._pending_commands[target_device]) >= 5:
+            self._pending_commands[target_device].pop(0)
+        self._pending_commands[target_device].append(payload)
+        logger.info(f"Dispatched physical {severity} alert command {command_id} to ESP32 '{target_device}' (state={device_state}).")
+
+        # Resolve alert creation timestamp
+        raw_alert_time = alert_data.get("occurred_at") or alert_data.get("created_at")
+        alert_dt = now
+        if isinstance(raw_alert_time, str):
+            try:
+                alert_dt = datetime.fromisoformat(raw_alert_time.replace("Z", "+00:00"))
+            except Exception:
+                alert_dt = now
+        elif isinstance(raw_alert_time, datetime):
+            alert_dt = raw_alert_time
+
+        # Track command status with complete 4-stage lifecycle timestamps
         self._commands[command_id] = {
             "command_id": command_id,
             "device_id": target_device,
             "alert_id": alert_id,
+            "alert_type": alert_type,
             "exam_session_id": exam_session_id,
             "severity": severity,
             "status": cmd_status,
             "created_at": now,
+            "alert_created_at": alert_dt,
+            "queued_at": now,
+            "fetched_at": None,
+            "acknowledged_at": None,
             "payload": payload.model_dump()
         }
 
@@ -351,7 +372,7 @@ class IoTService:
             self._devices[target_device]["last_command_id"] = command_id
             self._devices[target_device]["last_command_status"] = cmd_status
 
-        # Insert audit record in Supabase
+        # Insert audit record in Supabase non-blockingly via bounded audit worker
         try:
             await supabase_db.insert_iot_event(
                 device_id=target_device,
@@ -359,12 +380,24 @@ class IoTService:
                 command=f"ACTIVATE_{severity}_{pattern}",
                 status=cmd_status,
                 exam_session_id=exam_session_id,
-                alert_id=alert_id
+                alert_id=alert_id,
+                blocking=False
             )
         except Exception as e:
             logger.warning(f"Could not persist IoT event to Supabase: {e}")
 
         return payload
+
+    def reset_cooldown(self, device_id: Optional[str] = None, alert_type: Optional[str] = None):
+        """Resets the hardware alarm cooldown for an ended cheating episode."""
+        if device_id and alert_type:
+            self._cooldown_tracker.pop((device_id, alert_type), None)
+        elif alert_type:
+            keys_to_remove = [k for k in self._cooldown_tracker if len(k) > 1 and k[1] == alert_type]
+            for k in keys_to_remove:
+                self._cooldown_tracker.pop(k, None)
+        else:
+            self._cooldown_tracker.clear()
 
     # ==========================================================================
     # 4. COMMAND ACKNOWLEDGEMENT & IDEMPOTENCY
@@ -408,7 +441,11 @@ class IoTService:
             dev["buzzer_status"] = "TRIGGERED" if request.buzzer_activated else "READY"
             dev["led_status"] = "ALERT" if request.led_activated else "NORMAL"
 
-        logger.info(f"Command {command_id} acknowledged by ESP32 '{device_id}' (LED={request.led_activated}, Buzzer={request.buzzer_activated}).")
+        logger.info(
+            f"[ESP32_RESPONSE] status=ACKNOWLEDGED device={device_id} "
+            f"command_id={command_id} led_activated={request.led_activated} "
+            f"buzzer_activated={request.buzzer_activated}"
+        )
         return IoTCommandAckResponse(
             command_id=command_id,
             device_id=device_id,
@@ -424,7 +461,13 @@ class IoTService:
     async def get_pending_commands(self, device_id: str) -> List[IoTCommandPayload]:
         """
         Pulls queued commands for an ESP32 microcontroller and marks them DELIVERED.
+        Also marks device dynamically ONLINE since polling proves active communication.
         """
+        now = datetime.now(timezone.utc)
+        if device_id in self._devices:
+            self._devices[device_id]["last_seen_at"] = now
+            self._devices[device_id]["status"] = "ONLINE"
+
         if device_id not in self._pending_commands:
             return []
         
@@ -434,8 +477,77 @@ class IoTService:
         for cmd in commands:
             if cmd.command_id in self._commands:
                 self._commands[cmd.command_id]["status"] = "DELIVERED"
+                self._commands[cmd.command_id]["fetched_at"] = now
         
         return commands
+
+    async def get_roundtrip_telemetry(self, device_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Returns actual measured timestamps and latency calculations for the complete
+        end-to-end alert dispatch, ESP32 polling, and hardware acknowledgement cycle.
+        """
+        target_device = device_id or (list(self._devices.keys())[0] if self._devices else None) or "ESP32-HALL304-01"
+
+        matching_cmds = [
+            c for c in self._commands.values()
+            if c.get("device_id") == target_device
+        ]
+        if not matching_cmds and self._commands:
+            matching_cmds = list(self._commands.values())
+
+        if not matching_cmds:
+            return {
+                "device_id": target_device,
+                "has_data": False,
+                "status": "UNAVAILABLE",
+                "alert_created_at": None,
+                "queued_at": None,
+                "fetched_at": None,
+                "acknowledged_at": None,
+                "ai_decision_to_queue_ms": None,
+                "esp32_polling_latency_ms": None,
+                "physical_ack_latency_ms": None,
+                "total_roundtrip_ms": None
+            }
+
+        matching_cmds.sort(
+            key=lambda x: x.get("queued_at") or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=True
+        )
+        latest = matching_cmds[0]
+
+        t_alert = latest.get("alert_created_at")
+        t_queue = latest.get("queued_at")
+        t_fetch = latest.get("fetched_at")
+        t_ack = latest.get("acknowledged_at")
+
+        def calc_diff_ms(end_t, start_t) -> Optional[float]:
+            if end_t and start_t and isinstance(end_t, datetime) and isinstance(start_t, datetime):
+                return round((end_t - start_t).total_seconds() * 1000.0, 2)
+            return None
+
+        decision_ms = calc_diff_ms(t_queue, t_alert)
+        polling_ms = calc_diff_ms(t_fetch, t_queue)
+        ack_ms = calc_diff_ms(t_ack, t_fetch)
+        total_ms = calc_diff_ms(t_ack, t_alert)
+
+        return {
+            "device_id": target_device,
+            "command_id": latest.get("command_id"),
+            "alert_id": latest.get("alert_id"),
+            "alert_type": latest.get("alert_type"),
+            "severity": latest.get("severity"),
+            "status": latest.get("status"),
+            "has_data": True,
+            "alert_created_at": t_alert.isoformat() if t_alert else None,
+            "queued_at": t_queue.isoformat() if t_queue else None,
+            "fetched_at": t_fetch.isoformat() if t_fetch else None,
+            "acknowledged_at": t_ack.isoformat() if t_ack else None,
+            "ai_decision_to_queue_ms": decision_ms,
+            "esp32_polling_latency_ms": polling_ms,
+            "physical_ack_latency_ms": ack_ms,
+            "total_roundtrip_ms": total_ms
+        }
 
     # ==========================================================================
     # 6. MANUAL HARDWARE TEST

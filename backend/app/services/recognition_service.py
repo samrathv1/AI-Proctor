@@ -39,15 +39,17 @@ class RecognizedFaceDetails:
         self.head_pose = head_pose
 
     def to_dict(self) -> Dict[str, Any]:
+        box_dict = {
+            "x": self.bbox.x,
+            "y": self.bbox.y,
+            "width": self.bbox.width,
+            "height": self.bbox.height
+        }
         return {
             "face_index": self.face_index,
             "tracking_id": self.tracking_id,
-            "bounding_box": {
-                "x": self.bbox.x,
-                "y": self.bbox.y,
-                "width": self.bbox.width,
-                "height": self.bbox.height
-            },
+            "bounding_box": box_dict,
+            "bbox": box_dict,
             "detection_confidence": round(self.confidence, 4),
             "similarity": round(self.similarity, 4),
             "identity_status": self.identity_status,
@@ -244,8 +246,19 @@ class FaceRecognitionService:
                         frame_height=h_img
                     )
                     head_pose_dict = hp_res.to_dict()
+                    logger.info(
+                        f"[HEAD_POSE_REAL_FRAME] trk={tracking_id} "
+                        f"lm_shape={getattr(raw_lm, 'shape', len(raw_lm))} "
+                        f"yaw={hp_res.yaw}° pitch={hp_res.pitch}° roll={hp_res.roll}° posture={hp_res.posture} "
+                        f"looking_away={hp_res.is_looking_away}"
+                    )
                 except Exception as e:
-                    logger.debug(f"Head pose estimation failed for face {i}: {str(e)}")
+                    logger.error(
+                        f"[HEAD_POSE_REAL_FRAME] Head pose estimation failed for face {i} ({tracking_id}): {str(e)}",
+                        exc_info=True
+                    )
+            else:
+                logger.warning(f"[HEAD_POSE_REAL_FRAME] Face {i} ({tracking_id}) has no landmarks from detector")
 
             face_obj = RecognizedFaceDetails(
                 face_index=i,
@@ -307,11 +320,11 @@ class FaceRecognitionService:
         logger.info(
             f"MEANINGFUL EVENT: {event_type} on {camera_id} for {student_id or 'UNKNOWN'} (trk={tracking_id}, conf={confidence}%)"
         )
-        # 1. Update student_tracking table in Supabase
+        # 1. Update student_tracking table in Supabase asynchronously
         if supabase_db._client:
             try:
                 now_iso = datetime.now(timezone.utc).isoformat()
-                supabase_db._client.table("student_tracking").upsert({
+                await supabase_db.save_student_tracking({
                     "exam_session_id": exam_session_id,
                     "camera_id": camera_id,
                     "student_id": student_id,
@@ -319,9 +332,9 @@ class FaceRecognitionService:
                     "confidence": confidence,
                     "status": identity_status,
                     "last_seen_at": now_iso
-                }, on_conflict="tracking_reference").execute()
+                })
             except Exception as e:
-                logger.error(f"Error persisting student tracking record: {str(e)}")
+                logger.error(f"Error scheduling student tracking persistence: {str(e)}")
 
 
 recognition_service = FaceRecognitionService()

@@ -9,6 +9,8 @@ interface StudentContextType {
   faceStatus: StudentFaceStatus | null;
   isFaceEnrolled: boolean;
   isLoading: boolean;
+  selectedExamId: string | null;
+  setSelectedExamId: (id: string | null) => void;
   login: (identifier: string) => Promise<{ success: boolean; faceEnrolled: boolean; error?: string }>;
   register: (data: {
     name: string;
@@ -16,7 +18,7 @@ interface StudentContextType {
     email: string;
     class_name?: string;
     department?: string;
-  }) => Promise<{ success: boolean; error?: string }>;
+  }) => Promise<{ success: boolean; student?: StudentProfile; error?: string }>;
   logout: () => void;
   refreshFaceStatus: () => Promise<void>;
   setStudentDirectly: (student: StudentProfile) => void;
@@ -27,26 +29,34 @@ const StudentContext = createContext<StudentContextType | undefined>(undefined);
 export function StudentProvider({ children }: { children: ReactNode }) {
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [faceStatus, setFaceStatus] = useState<StudentFaceStatus | null>(null);
+  const [selectedExamId, setSelectedExamIdState] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const setSelectedExamId = (id: string | null) => {
+    setSelectedExamIdState(id);
+    if (typeof window !== 'undefined') {
+      if (id) {
+        sessionStorage.setItem('ai_proctor_selected_exam_id', id);
+      } else {
+        sessionStorage.removeItem('ai_proctor_selected_exam_id');
+      }
+    }
+  };
 
   // Initialize from session on mount and verify with backend
   useEffect(() => {
     async function initStudent() {
       try {
         const savedId = typeof window !== 'undefined' ? sessionStorage.getItem('ai_proctor_student_id') : null;
+        const savedExamId = typeof window !== 'undefined' ? sessionStorage.getItem('ai_proctor_selected_exam_id') : null;
+        if (savedExamId) {
+          setSelectedExamIdState(savedExamId);
+        }
         if (savedId) {
           const profile = await studentApiService.getStudent(savedId);
           if (profile) {
             setStudent(profile);
             const status = await studentApiService.getFaceStatus(profile.id);
-            setFaceStatus(status);
-          }
-        } else {
-          // Default to default enrolled student Dev Sharma if none stored
-          const dev = await studentApiService.getStudent('s-01');
-          if (dev) {
-            setStudent(dev);
-            const status = await studentApiService.getFaceStatus(dev.id);
             setFaceStatus(status);
           }
         }
@@ -96,7 +106,7 @@ export function StudentProvider({ children }: { children: ReactNode }) {
       }
       const status = await studentApiService.getFaceStatus(created.id);
       setFaceStatus(status);
-      return { success: true };
+      return { success: true, student: created };
     } catch (err: any) {
       return { success: false, error: err.message || 'Registration failed' };
     } finally {
@@ -107,8 +117,10 @@ export function StudentProvider({ children }: { children: ReactNode }) {
   const logout = () => {
     setStudent(null);
     setFaceStatus(null);
+    setSelectedExamIdState(null);
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('ai_proctor_student_id');
+      sessionStorage.removeItem('ai_proctor_selected_exam_id');
     }
   };
 
@@ -139,6 +151,8 @@ export function StudentProvider({ children }: { children: ReactNode }) {
         faceStatus,
         isFaceEnrolled,
         isLoading,
+        selectedExamId,
+        setSelectedExamId,
         login,
         register,
         logout,

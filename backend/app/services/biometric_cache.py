@@ -131,21 +131,48 @@ class BiometricCacheManager:
             model_version="sface-onnx-v1"
         )
         self._caches[exam_id] = cache
+        if exam_id == "00000000-0000-0000-0000-000000000001":
+            self._caches["exam-01"] = cache
+        elif exam_id == "exam-01":
+            self._caches["00000000-0000-0000-0000-000000000001"] = cache
+
         logger.info(f"Biometric cache initialized for exam {exam_id}: {cache.size} candidate templates mounted.")
         return cache
 
     def clear_cache(self, exam_id: str) -> bool:
+        cleared = False
         if exam_id in self._caches:
             del self._caches[exam_id]
+            cleared = True
+        if exam_id in ("exam-01", "00000000-0000-0000-0000-000000000001"):
+            if "exam-01" in self._caches:
+                del self._caches["exam-01"]
+                cleared = True
+            if "00000000-0000-0000-0000-000000000001" in self._caches:
+                del self._caches["00000000-0000-0000-0000-000000000001"]
+                cleared = True
+        if cleared:
             logger.info(f"Biometric cache for exam {exam_id} cleared from memory.")
-            return True
-        return False
+        return cleared
 
     def is_cached(self, exam_id: str) -> bool:
-        return exam_id in self._caches
+        if exam_id in self._caches:
+            return True
+        if exam_id == "exam-01":
+            return "00000000-0000-0000-0000-000000000001" in self._caches
+        if exam_id == "00000000-0000-0000-0000-000000000001":
+            return "exam-01" in self._caches
+        return False
 
     def get_cache(self, exam_id: str) -> Optional[ExamBiometricCache]:
-        return self._caches.get(exam_id)
+        cached = self._caches.get(exam_id)
+        if cached:
+            return cached
+        if exam_id == "exam-01":
+            return self._caches.get("00000000-0000-0000-0000-000000000001")
+        if exam_id == "00000000-0000-0000-0000-000000000001":
+            return self._caches.get("exam-01")
+        return None
 
 
 biometric_cache_manager = BiometricCacheManager()

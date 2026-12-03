@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
 import uuid
 
@@ -267,6 +267,179 @@ class BehaviourService:
         # Close physical interaction zone (< 1.35 normalized width)
         is_interacting = normalized_dist < 1.35
         return is_interacting, round(normalized_dist, 2)
+
+    def evaluate_peer_gaze(
+        self,
+        candidate_face: Dict[str, Any],
+        other_faces: List[Dict[str, Any]],
+        proximity_threshold: Optional[float] = None
+    ) -> Tuple[bool, Optional[str], Optional[str], Dict[str, Any]]:
+        """
+        Evaluates contextual peer-gaze interaction from Candidate A toward nearby candidates.
+        
+        SAFETY SAFEGUARD & CONTEXTUAL PRINCIPLE:
+        - Isolated head turns (empty space / no candidate in viewing direction) do NOT trigger PEER_GAZE.
+        - Only when Candidate A turns toward Candidate B's spatial location within proximity
+          is PEER_GAZE evidence established.
+        - Candidates are evaluated independently (A -> B != B -> A).
+        - Identity is NEVER inferred or modified.
+        
+        Returns:
+            (is_peer_gaze: bool, target_tracking_id: Optional[str], target_student_id: Optional[str], spatial_metrics: dict)
+        """
+        threshold = proximity_threshold if proximity_threshold is not None else settings.PEER_GAZE_PROXIMITY_THRESHOLD
+
+        cand_tid = candidate_face.get("tracking_id")
+        head_pose = candidate_face.get("head_pose") or {}
+        posture = head_pose.get("posture", "FRONTAL")
+        gaze_direction = head_pose.get("gaze_direction", "CENTER")
+        yaw = head_pose.get("yaw", 0.0)
+
+        # 1. Candidate must be exhibiting lateral head turn or sideways gaze
+        # Using verified convention: yaw > 12.0 -> RIGHT, yaw < -12.0 -> LEFT
+        is_turning_right = yaw > 12.0 or gaze_direction == "RIGHT" or posture == "HEAD_TURN_RIGHT"
+        is_turning_left = yaw < -12.0 or gaze_direction == "LEFT" or posture == "HEAD_TURN_LEFT"
+
+        if not (is_turning_right or is_turning_left):
+            # Candidate is facing forward / frontal
+            return False, None, None, {"reason": "FRONTAL_OR_NO_LATERAL_TURN", "yaw": yaw}
+
+        cand_box = candidate_face.get("bbox") or candidate_face.get("bounding_box") or {}
+        if hasattr(cand_box, "model_dump"):
+            cand_box = cand_box.model_dump()
+        elif hasattr(cand_box, "to_dict"):
+            cand_box = cand_box.to_dict()
+
+        cax = float(cand_box.get("x", 0.5)) + (float(cand_box.get("width", 0.1)) / 2.0)
+        cay = float(cand_box.get("y", 0.5)) + (float(cand_box.get("height", 0.1)) / 2.0)
+
+        candidate_viewing_dir = "RIGHT" if is_turning_right else "LEFT"
+
+        # 2. Search for adjacent candidates in the viewing direction
+        best_target_tid = None
+        best_target_sid = None
+        min_distance = float("inf")
+        best_metrics: Dict[str, Any] = {}
+
+        for other in other_faces:
+            other_tid = other.get("tracking_id")
+            if not other_tid or other_tid == cand_tid:
+                continue
+
+            obox = other.get("bbox") or other.get("bounding_box") or {}
+            if hasattr(obox, "model_dump"):
+                obox = obox.model_dump()
+            elif hasattr(obox, "to_dict"):
+                obox = obox.to_dict()
+
+            obx = float(obox.get("x", 0.5)) + (float(obox.get("width", 0.1)) / 2.0)
+            oby = float(obox.get("y", 0.5)) + (float(obox.get("height", 0.1)) / 2.0)
+
+            dx = obx - cax
+            dy = oby - cay
+            dist = (dx ** 2 + dy ** 2) ** 0.5
+
+            # Determine relative direction of other candidate from Candidate A
+            # If dx > 0.03, other is to the RIGHT of A in normalized camera frame
+            # If dx < -0.03, other is to the LEFT of A
+            if dx > 0.03:
+                relative_dir = "RIGHT"
+            elif dx < -0.03:
+                relative_dir = "LEFT"
+            else:
+                relative_dir = "CENTER"
+
+            # Check directional alignment:
+            # Candidate A is looking RIGHT and other is on the RIGHT,
+            # or Candidate A is looking LEFT and other is on the LEFT
+            is_in_viewing_cone = (
+                (candidate_viewing_dir == "RIGHT" and relative_dir == "RIGHT") or
+                (candidate_viewing_dir == "LEFT" and relative_dir == "LEFT")
+            )
+
+            if is_in_viewing_cone and dist <= threshold:
+                if dist < min_distance:
+                    min_distance = dist
+                    best_target_tid = other_tid
+                    best_target_sid = other.get("student_id")
+                    best_metrics = {
+                        "candidate_center": (round(cax, 3), round(cay, 3)),
+                        "target_center": (round(obx, 3), round(oby, 3)),
+                        "dx": round(dx, 3),
+                        "dy": round(dy, 3),
+                        "distance": round(dist, 3),
+                        "viewing_direction": candidate_viewing_dir,
+                        "relative_direction": relative_dir,
+                        "yaw": round(yaw, 1),
+                        "angular_alignment": True,
+                        "proximity_satisfied": True,
+                        "target_tracking_id": other_tid,
+                        "target_student_id": best_target_sid
+                    }
+
+        if best_target_tid:
+            return True, best_target_tid, best_target_sid, best_metrics
+
+        # Candidate turned, but no other candidate was in that direction or within proximity
+        return False, None, None, {
+            "reason": "NO_PEER_IN_VIEWING_CONE_OR_EXCEEDS_PROXIMITY",
+            "viewing_direction": candidate_viewing_dir,
+            "yaw": round(yaw, 1),
+            "other_count": len(other_faces) - 1
+        }
+
+    def evaluate_desk_peeking_contextual(
+        self,
+        candidate_face: Dict[str, Any],
+        other_faces: List[Dict[str, Any]],
+        proximity_threshold: Optional[float] = None
+    ) -> Tuple[bool, Optional[str], Optional[str], Dict[str, Any]]:
+        """
+        Evaluates contextual desk peeking.
+        
+        SAFETY PRINCIPLE:
+        - Normal LOOKING_DOWN (candidate working on their own paper in front of them)
+          is 100% normal and NOT desk peeking.
+        - Desk peeking is ONLY detected when:
+          1. Head posture indicates downward gaze (pitch >= 12.0° / LOOKING_DOWN).
+          2. Candidate simultaneously turns laterally (|yaw| >= 12.0° / SIDEWAYS_GAZE / HEAD_TURN).
+          3. An adjacent peer candidate is located in that lateral direction within proximity.
+        
+        Returns:
+            (is_desk_peek: bool, target_tracking_id: Optional[str], target_student_id: Optional[str], metrics: dict)
+        """
+        head_pose = candidate_face.get("head_pose") or {}
+        pitch = head_pose.get("pitch", 0.0)
+        yaw = head_pose.get("yaw", 0.0)
+        posture = head_pose.get("posture", "FRONTAL")
+
+        # 1. Must be looking downwards
+        is_down = pitch >= 12.0 or posture == "LOOKING_DOWN"
+        if not is_down:
+            return False, None, None, {"reason": "NOT_LOOKING_DOWN", "pitch": pitch}
+
+        # 2. If looking straight down (|yaw| < 12.0), this is normal desk work on own paper
+        if abs(yaw) < 12.0:
+            return False, None, None, {"reason": "NORMAL_DESK_WORK_OWN_PAPER", "pitch": pitch, "yaw": yaw}
+
+        # 3. Lateral looking down: check if oriented toward an adjacent candidate
+        proximity = proximity_threshold if proximity_threshold is not None else min(settings.PEER_GAZE_PROXIMITY_THRESHOLD, 0.65)
+        is_peer_aligned, target_tid, target_sid, metrics = self.evaluate_peer_gaze(
+            candidate_face=candidate_face,
+            other_faces=other_faces,
+            proximity_threshold=proximity
+        )
+
+        if is_peer_aligned:
+            metrics["pattern"] = "LATERAL_DOWNWARD_PEER_ORIENTATION"
+            metrics["pitch"] = round(pitch, 1)
+            return True, target_tid, target_sid, metrics
+
+        return False, None, None, {
+            "reason": "LATERAL_DOWNWARD_WITHOUT_ADJACENT_CANDIDATE",
+            "pitch": round(pitch, 1),
+            "yaw": round(yaw, 1)
+        }
 
 
 behaviour_service = BehaviourService()

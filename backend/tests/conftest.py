@@ -13,12 +13,25 @@ from starlette.testclient import TestClient
 # Ensure test configuration environment
 os.environ["API_SECRET_KEY"] = "test-secret-key"
 os.environ["ESP32_API_KEY"] = "test-esp32-key"
+os.environ["SUPABASE_URL"] = "https://your-project.supabase.co"
+os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "your-supabase-service-key"
+
+import asyncio
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
 
 from backend.app.main import app
 from backend.app.core.config import settings
+from backend.app.integrations.supabase import supabase_db
 
 settings.API_SECRET_KEY = "test-secret-key"
 settings.ESP32_API_KEY = "test-esp32-key"
+settings.SUPABASE_URL = "https://your-project.supabase.co"
+settings.SUPABASE_SERVICE_ROLE_KEY = "your-supabase-service-key"
+supabase_db._client = None
 
 
 @pytest.fixture
@@ -54,6 +67,7 @@ def cleanup_test_students():
         except Exception:
             pass
     yield
+    supabase_db.stop_audit_worker()
     for k in list(supabase_db._in_memory_students.keys()):
         if supabase_db._in_memory_students[k].get("roll_number") in test_rolls:
             del supabase_db._in_memory_students[k]

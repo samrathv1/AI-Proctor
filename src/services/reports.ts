@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
 export interface TimelineEvent {
   id: string;
@@ -146,7 +146,7 @@ export interface ReportSummary {
 }
 
 export const mockReportSummary: ReportSummary = {
-  examId: 'exam-01',
+  examId: '00000000-0000-0000-0000-000000000001',
   examTitle: 'DSGT Internal Examination',
   subject: 'Discrete Structures & Graph Theory (CS-402)',
   date: 'October 03, 2026',
@@ -249,7 +249,7 @@ export const reportsService = {
   // Legacy method for backward compatibility
   async getReports(examId?: string): Promise<ReportSummary> {
     try {
-      const eid = examId || 'exam-01';
+      const eid = (examId === 'exam-01' ? '00000000-0000-0000-0000-000000000001' : examId) || '00000000-0000-0000-0000-000000000001';
       const report = await this.getExamReport(eid);
       return {
         examId: report.exam_overview.exam_id,
@@ -279,7 +279,8 @@ export const reportsService = {
       };
     } catch (err) {
       console.warn('Backend exam report failed, using fallback mock:', err);
-      return { ...mockReportSummary, examId: examId || 'exam-01' };
+      const fallbackId = (examId === 'exam-01' ? '00000000-0000-0000-0000-000000000001' : examId) || '00000000-0000-0000-0000-000000000001';
+      return { ...mockReportSummary, examId: fallbackId };
     }
   },
 

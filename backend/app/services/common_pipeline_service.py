@@ -39,32 +39,39 @@ class CommonFramePipelineService:
 
         # 1. Face Pipeline: Real Face Detection, 5-point alignment, SFace extraction,
         #    exam cache matching, spatial tracking, and head-pose estimation
+        t_face_start = time.perf_counter()
         recog_result = await recognition_service.recognize_frame_faces(
             frame_data=img,
             exam_id=exam_id,
             camera_id=camera_id,
             exam_session_id=exam_session_id
         )
+        t_face_end = time.perf_counter()
 
         recognized_faces = recog_result.get("recognized_faces", [])
         active_tracks = recog_result.get("active_tracks", [])
 
         # 2. Object Pipeline: Real YOLOv8 Object Detection (Phones, Laptops, Books)
+        t_yolo_start = time.perf_counter()
         detection_result = await detection_service.detect_frame(
             frame_data=img,
             camera_id=camera_id,
             exam_session_id=exam_session_id
         )
+        t_yolo_end = time.perf_counter()
 
         # 3. Track Correlation: Correlate Detected Objects with Active Student Tracks
+        t_correlate_start = time.perf_counter()
         internal_tracks = tracking_service.get_active_tracks(camera_id)
         correlated_detections = detection_service.correlate_objects_with_tracks(
             detections=detection_result.detections,
             active_tracks=internal_tracks,
             camera_id=camera_id
         )
+        t_correlate_end = time.perf_counter()
 
         # 4. Extract Observable Behaviour Events (Objective Physical Observations Only)
+        t_beh_start = time.perf_counter()
         observable_events = []
 
         # A) Multi-person presence tracking over time
@@ -176,6 +183,105 @@ class CommonFramePipelineService:
                     confidence=hp_conf
                 )
 
+                # Phase 2B: Contextual Peer-Gaze & Desk-Peeking Analysis
+                is_peer_gaze, target_tid, target_sid, peer_metrics = behaviour_service.evaluate_peer_gaze(
+                    candidate_face=face,
+                    other_faces=recognized_faces
+                )
+                if is_peer_gaze:
+                    is_cont_pg, dur_pg = temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type="PEER_GAZE",
+                        is_active=True,
+                        confidence=hp_conf,
+                        metadata=peer_metrics
+                    )
+                    ev_pg = await behaviour_service.create_behaviour_event(
+                        exam_session_id=exam_session_id,
+                        camera_id=camera_id,
+                        student_id=face.get("student_id"),
+                        tracking_id=tracking_id,
+                        behaviour_type="PEER_GAZE",
+                        confidence=hp_conf,
+                        duration_seconds=dur_pg,
+                        is_continuous=is_cont_pg,
+                        metadata=peer_metrics
+                    )
+                    observable_events.append(ev_pg)
+
+                    # Escalation to PROLONGED_PEER_GAZE when duration exceeds threshold
+                    if dur_pg >= settings.PEER_GAZE_PROLONGED_THRESHOLD:
+                        is_cont_ppg, _ = temporal_service.update_observation_state(
+                            subject_id=tracking_id,
+                            event_type="PROLONGED_PEER_GAZE",
+                            is_active=True,
+                            confidence=min(1.0, hp_conf + 0.05),
+                            metadata=peer_metrics
+                        )
+                        ev_ppg = await behaviour_service.create_behaviour_event(
+                            exam_session_id=exam_session_id,
+                            camera_id=camera_id,
+                            student_id=face.get("student_id"),
+                            tracking_id=tracking_id,
+                            behaviour_type="PROLONGED_PEER_GAZE",
+                            confidence=min(1.0, hp_conf + 0.05),
+                            duration_seconds=dur_pg,
+                            is_continuous=is_cont_ppg,
+                            metadata=peer_metrics
+                        )
+                        observable_events.append(ev_ppg)
+                else:
+                    temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type="PEER_GAZE",
+                        is_active=False
+                    )
+                    temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type="PROLONGED_PEER_GAZE",
+                        is_active=False
+                    )
+
+                # Contextual Desk Peeking Analysis
+                is_desk_peek, dp_tid, dp_sid, dp_metrics = behaviour_service.evaluate_desk_peeking_contextual(
+                    candidate_face=face,
+                    other_faces=recognized_faces
+                )
+                if is_desk_peek:
+                    is_cont_dp, dur_dp = temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type="POSSIBLE_DESK_PEEK",
+                        is_active=True,
+                        confidence=hp_conf,
+                        metadata=dp_metrics
+                    )
+                    if dur_dp >= settings.DESK_PEEK_DURATION_THRESHOLD:
+                        ev_dp = await behaviour_service.create_behaviour_event(
+                            exam_session_id=exam_session_id,
+                            camera_id=camera_id,
+                            student_id=face.get("student_id"),
+                            tracking_id=tracking_id,
+                            behaviour_type="POSSIBLE_DESK_PEEK",
+                            confidence=hp_conf,
+                            duration_seconds=dur_dp,
+                            is_continuous=is_cont_dp,
+                            metadata=dp_metrics
+                        )
+                        observable_events.append(ev_dp)
+                else:
+                    temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type="POSSIBLE_DESK_PEEK",
+                        is_active=False
+                    )
+            else:
+                for ev_k in ["PEER_GAZE", "PROLONGED_PEER_GAZE", "POSSIBLE_DESK_PEEK"]:
+                    temporal_service.update_observation_state(
+                        subject_id=tracking_id,
+                        event_type=ev_k,
+                        is_active=False
+                    )
+
             # Identity Observation
             if face["identity_status"] == "UNKNOWN":
                 ev_unk = await behaviour_service.create_behaviour_event(
@@ -280,6 +386,10 @@ class CommonFramePipelineService:
                 )
                 observable_events.append(ev_unauth)
 
+        # Clean up stale observations (e.g. mobile phone absent/put away for >= 4.0 seconds)
+        # Concludes observation, archives to history, and resets episode cooldown for subsequent episodes
+        temporal_service.cleanup_stale_observations(max_silence_seconds=4.0)
+
         # E) Multi-Track Spatial Interactions (Person Interaction & Desk Peeking)
         all_tracks_dict = [t.model_dump() for t in active_tracks]
         if len(all_tracks_dict) >= 2:
@@ -371,8 +481,10 @@ class CommonFramePipelineService:
                 tracking_id=face["tracking_id"]
             )
             observable_events.extend(agg_events)
+        t_beh_end = time.perf_counter()
 
         # 5. Multi-Signal Evidence Timeline & Advisory Suspicion Score
+        t_suspicion_start = time.perf_counter()
         primary_subject = (
             recognized_faces[0]["tracking_id"]
             if recognized_faces
@@ -380,14 +492,55 @@ class CommonFramePipelineService:
         )
         timeline = temporal_service.get_evidence_timeline(primary_subject)
         suspicion = suspicion_service.calculate_suspicion(observable_events, timeline=timeline)
+        t_suspicion_end = time.perf_counter()
 
         # 6. Cooldown-Protected Alert Dispatch (No Database Flooding)
-        if suspicion.requires_alert and exam_session_id:
-            top_factor = (
-                suspicion.contributing_factors[0]["type"]
-                if suspicion.contributing_factors
-                else "SUSPICIOUS_BEHAVIOUR"
-            )
+        t_alert_start = time.perf_counter()
+        persistent_phone = next(
+            (ev for ev in observable_events if ev.behaviour_type == "MOBILE_PHONE_DETECTED" and (ev.duration_seconds or 0.0) >= settings.PHONE_PERSISTENCE_THRESHOLD),
+            None
+        )
+        prolonged_peer_gaze = next(
+            (ev for ev in observable_events if ev.behaviour_type == "PROLONGED_PEER_GAZE" and (ev.duration_seconds or 0.0) >= settings.PEER_GAZE_PROLONGED_THRESHOLD),
+            None
+        )
+        possible_desk_peek = next(
+            (ev for ev in observable_events if ev.behaviour_type == "POSSIBLE_DESK_PEEK" and (ev.duration_seconds or 0.0) >= settings.DESK_PEEK_DURATION_THRESHOLD),
+            None
+        )
+        should_alert = (
+            suspicion.requires_alert
+            or persistent_phone is not None
+            or prolonged_peer_gaze is not None
+            or possible_desk_peek is not None
+        ) and bool(exam_session_id)
+
+        if should_alert:
+            if persistent_phone is not None:
+                top_factor = "MOBILE_PHONE_DETECTED"
+                alert_severity = "HIGH" if suspicion.severity not in ["HIGH", "CRITICAL"] else suspicion.severity
+                alert_score = max(suspicion.score, settings.SUSPICION_ALERT_THRESHOLD)
+                alert_conf = int(persistent_phone.confidence * 100)
+            elif prolonged_peer_gaze is not None:
+                top_factor = "PROLONGED_PEER_GAZE"
+                alert_severity = "HIGH" if suspicion.severity not in ["HIGH", "CRITICAL"] else suspicion.severity
+                alert_score = max(suspicion.score, settings.SUSPICION_ALERT_THRESHOLD)
+                alert_conf = int(prolonged_peer_gaze.confidence * 100)
+            elif possible_desk_peek is not None:
+                top_factor = "POSSIBLE_DESK_PEEK"
+                alert_severity = "HIGH" if suspicion.severity not in ["HIGH", "CRITICAL"] else suspicion.severity
+                alert_score = max(suspicion.score, settings.SUSPICION_ALERT_THRESHOLD)
+                alert_conf = int(possible_desk_peek.confidence * 100)
+            else:
+                top_factor = (
+                    suspicion.contributing_factors[0]["type"]
+                    if suspicion.contributing_factors
+                    else "SUSPICIOUS_BEHAVIOUR"
+                )
+                alert_severity = suspicion.severity
+                alert_score = suspicion.score
+                alert_conf = int((suspicion.contributing_factors[0].get("confidence", 0.85)) * 100) if suspicion.contributing_factors else 85
+
             if temporal_service.can_trigger_alert(primary_subject, top_factor, cooldown_seconds=settings.ALERT_COOLDOWN_SECONDS):
                 student_target = recognized_faces[0].get("student_id") if recognized_faces else None
                 try:
@@ -397,24 +550,40 @@ class CommonFramePipelineService:
                         student_id=student_target,
                         camera_id=camera_id,
                         alert_type=top_factor,
-                        severity=suspicion.severity,
-                        confidence=int((suspicion.contributing_factors[0].get("confidence", 0.85)) * 100) if suspicion.contributing_factors else 85,
-                        suspicion_score=suspicion.score,
+                        severity=alert_severity,
+                        confidence=alert_conf,
+                        suspicion_score=alert_score,
                         title=f"Advisory Observation: {top_factor.replace('_', ' ').title()}",
-                        description=f"Automated advisory score {suspicion.score}/100. Factors: {', '.join(suspicion.contributing_events)}",
+                        description=f"Automated advisory score {alert_score}/100. Factors: {', '.join(suspicion.contributing_events)}",
                         evidence_storage_path=None
+                    )
+                    candidate_name = recognized_faces[0].get("student_name", "Unknown") if recognized_faces else "Unknown"
+                    logger.info(
+                        f"[ALERT] event={top_factor} candidate={candidate_name} "
+                        f"track={primary_subject} severity={alert_severity} "
+                        f"score={alert_score} confidence={alert_req.confidence}%"
                     )
                     alert_resp = await alert_service.create_alert(alert_req)
                     temporal_service.record_alert_dispatched(
                         subject_id=primary_subject,
                         alert_type=top_factor,
-                        severity=suspicion.severity,
+                        severity=alert_severity,
                         alert_id=alert_resp.id
                     )
                 except Exception as e:
                     logger.warning(f"Temporal alert dispatch skipped or failed: {str(e)}")
+        t_alert_end = time.perf_counter()
 
         total_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        timing_breakdown = {
+            "face_pipeline_ms": round((t_face_end - t_face_start) * 1000.0, 2),
+            "object_detection_ms": round((t_yolo_end - t_yolo_start) * 1000.0, 2),
+            "correlation_ms": round((t_correlate_end - t_correlate_start) * 1000.0, 2),
+            "behaviour_extraction_ms": round((t_beh_end - t_beh_start) * 1000.0, 2),
+            "suspicion_scoring_ms": round((t_suspicion_end - t_suspicion_start) * 1000.0, 2),
+            "alert_decision_ms": round((t_alert_end - t_alert_start) * 1000.0, 2),
+            "total_frame_ms": total_latency_ms
+        }
 
         return {
             "source_id": frame_packet.source_id,
@@ -433,13 +602,18 @@ class CommonFramePipelineService:
                 "status": recog_result.get("status", "NO_FACE")
             },
             "recognized_faces": recognized_faces,
-            "detected_objects": [d.model_dump() for d in correlated_detections],
+            "detected_objects": [
+                {**d.model_dump(), "bbox": d.bounding_box.model_dump()}
+                for d in correlated_detections
+            ],
             "tracking": active_tracks,
             "active_tracks": active_tracks,
             "observable_behaviour": [ev.model_dump() for ev in observable_events],
             "observable_events": [ev.model_dump() for ev in observable_events],
             "suspicion_index": suspicion.model_dump(),
+            "temporal_telemetry": temporal_service.get_temporal_telemetry(primary_subject),
             "processing_time_ms": total_latency_ms,
+            "timing_breakdown": timing_breakdown,
             "metadata": frame_packet.metadata
         }
 

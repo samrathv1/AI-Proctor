@@ -13,7 +13,7 @@ export const mockCameras: Camera[] = [
     bitrate: '4.8 Mbps',
     url: 'rtsp://192.168.1.101:554/live/stream1',
     lastPing: '2s ago',
-    assignedExamId: 'exam-01',
+    assignedExamId: '00000000-0000-0000-0000-000000000001',
   },
   {
     id: 'cam-02',
@@ -27,7 +27,7 @@ export const mockCameras: Camera[] = [
     bitrate: '5.2 Mbps',
     url: 'webcam://device/0',
     lastPing: '1s ago',
-    assignedExamId: 'exam-01',
+    assignedExamId: '00000000-0000-0000-0000-000000000001',
   },
   {
     id: 'cam-03',
@@ -41,7 +41,7 @@ export const mockCameras: Camera[] = [
     bitrate: '3.9 Mbps',
     url: 'rtsp://192.168.1.103:554/live/stream1',
     lastPing: '3s ago',
-    assignedExamId: 'exam-01',
+    assignedExamId: '00000000-0000-0000-0000-000000000001',
   },
   {
     id: 'cam-04',
@@ -55,6 +55,6 @@ export const mockCameras: Camera[] = [
     bitrate: '0 Mbps',
     url: 'file:///recordings/gate_cam_session_2.mp4',
     lastPing: '15m ago',
-    assignedExamId: 'exam-01',
+    assignedExamId: '00000000-0000-0000-0000-000000000001',
   },
 ];

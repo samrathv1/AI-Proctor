@@ -1,6 +1,6 @@
 import { StudentProfile, StudentFaceStatus, StudentLoginResult, FaceEnrollmentResult } from '@/types';
 
-const FASTAPI_URL = process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000';
+const FASTAPI_URL = (process.env.NEXT_PUBLIC_FASTAPI_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 const API_KEY = process.env.NEXT_PUBLIC_FASTAPI_KEY || 'dev-proctor-secret-key';
 
 export const studentApiService = {
@@ -70,7 +70,7 @@ export const studentApiService = {
     }
   },
 
-  async enrollFaceBase64(studentId: string, imageBase64: string): Promise<FaceEnrollmentResult> {
+  async enrollFaceBase64(studentId: string, imageBase64: string, examId?: string): Promise<FaceEnrollmentResult> {
     const res = await fetch(`${FASTAPI_URL}/api/v1/students/${studentId}/face/enroll`, {
       method: 'POST',
       headers: {
@@ -79,6 +79,7 @@ export const studentApiService = {
       },
       body: JSON.stringify({
         student_id: studentId,
+        exam_id: examId || undefined,
         image_base64: imageBase64,
         notes: 'Enrolled via Web Portal',
       }),
@@ -91,10 +92,11 @@ export const studentApiService = {
     return data;
   },
 
-  async enrollFaceUpload(studentId: string, file: File, notes?: string): Promise<FaceEnrollmentResult> {
+  async enrollFaceUpload(studentId: string, file: File, notes?: string, examId?: string): Promise<FaceEnrollmentResult> {
     const formData = new FormData();
     formData.append('file', file);
     if (notes) formData.append('notes', notes);
+    if (examId) formData.append('exam_id', examId);
 
     const res = await fetch(`${FASTAPI_URL}/api/v1/students/${studentId}/face/enroll/upload`, {
       method: 'POST',
