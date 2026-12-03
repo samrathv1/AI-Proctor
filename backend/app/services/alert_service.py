@@ -1,4 +1,4 @@
-from typing import Optional, Dict, Any
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 from backend.app.models.requests import AlertCreateRequest
 from backend.app.models.responses import AlertResponse
